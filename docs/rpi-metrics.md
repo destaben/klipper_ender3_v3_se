@@ -30,8 +30,9 @@ in the same directory, then `mv`).
 `textfile/.rpi-usb-errors.state` (hidden, so node-exporter ignores it) holds the two
 counts, the newest timestamps and the journal cursor in one file, replaced atomically,
 so a run either counts a line and advances the cursor or does neither. Counters are
-totals since that file was created, so deleting it makes them restart from zero
-(Prometheus treats that as a counter reset).
+totals since that file was created. Deleting it does not zero them: the next run
+counts the lines still in the retained kernel journal again (Prometheus sees a counter
+reset if the new total is lower).
 
 - The USB metrics need the cron user to read the system journal: root, or membership
   in `adm` or `systemd-journal`. Without it journalctl prints a hint and may still exit
