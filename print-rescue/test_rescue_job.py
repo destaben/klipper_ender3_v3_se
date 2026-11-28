@@ -121,6 +121,46 @@ class TestResumeName(unittest.TestCase):
             self.assertEqual(f.read(), "keep")
 
 
+class TestOutputFiles(unittest.TestCase):
+    def setUp(self):
+        self.lines = synth_gcode()
+        self.dir = tempfile.mkdtemp()
+        self.gcode = os.path.join(self.dir, "part.gcode")
+        with open(self.gcode, "w") as f:
+            f.write("\n".join(self.lines))
+        exit_idx = max(i for i, l in enumerate(self.lines) if l.startswith("G1 X20 Y20 Z"))
+        self.argv = ["--gcode", self.gcode, "--exit-pos", str(len("\n".join(self.lines[:exit_idx + 1])) + 1),
+                     "--rate-bps", "40", "--resume-name", "resume_part.gcode"]
+        self.out = os.path.join(self.dir, "out")
+        os.makedirs(self.out)
+
+    def test_a_refused_rerun_leaves_job_json_untouched(self):
+        # Regression: job.json was written before the exclusive create of the resume file, so a refused rerun replaced
+        # job.json and left the old resume file paired with the new park point and temperatures.
+        job_path = os.path.join(self.out, "job.json")
+        resume_path = os.path.join(self.out, "resume_part.gcode")
+        with open(job_path, "w") as f:
+            f.write("OLD JOB")
+        with open(resume_path, "w") as f:
+            f.write("keep")
+        rc = rj.main(self.argv + ["--out-dir", self.out])
+        self.assertEqual(rc, 2)
+        with open(job_path) as f:
+            self.assertEqual(f.read(), "OLD JOB")
+        with open(resume_path) as f:
+            self.assertEqual(f.read(), "keep")
+
+    def test_a_failed_job_json_write_leaves_no_resume_file_behind(self):
+        # The second write fails: job.json cannot be replaced here because a directory of that name is in the way.
+        # The run must refuse (not raise) and must not leave the new resume file behind.
+        os.makedirs(os.path.join(self.out, "job.json"))
+        resume_path = os.path.join(self.out, "resume_part.gcode")
+        rc = rj.main(self.argv + ["--out-dir", self.out])
+        self.assertEqual(rc, 2)
+        self.assertFalse(os.path.exists(resume_path))
+        self.assertEqual(os.listdir(self.out), ["job.json"])   # no temporary file left behind
+
+
 class TestResumeFile(unittest.TestCase):
     def setUp(self):
         self.lines = synth_gcode()

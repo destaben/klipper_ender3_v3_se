@@ -18,9 +18,11 @@ import argparse
 import csv
 import json
 import math
+import os
 import re
 import statistics
 import sys
+import tempfile
 from typing import Dict, List, Optional, Tuple
 
 MARKER = "; --- ORIGINAL G-CODE FROM LINE "
@@ -252,6 +254,34 @@ def build_job(gcode_path: str, log_path: Optional[str], exit_file: Optional[str]
     return job, build_resume(lines, i, bed, hot)
 
 
+def _remove_quietly(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def write_outputs(job_path: str, resume_path: str, job_text: str, resume_text: str) -> None:
+    """Write the resume file and job.json as one step, or neither. job.json goes to a temporary file first; the resume
+    name is then claimed with an exclusive create (FileExistsError leaves everything as it was); job.json is replaced
+    last, atomically. Any failure after the claim removes the resume file again, so a refused run never leaves a new
+    resume file next to an old job.json, nor a new job.json next to an old resume file."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(job_path) or ".", prefix=".job-", suffix=".tmp")
+    claimed = False
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(job_text)
+        with open(resume_path, "x", errors="surrogateescape") as f:   # never overwrite a file
+            claimed = True
+            f.write(resume_text)
+        os.replace(tmp, job_path)
+    except BaseException:
+        _remove_quietly(tmp)
+        if claimed:
+            _remove_quietly(resume_path)
+        raise
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Build a rescue job (job.json + resume G-code) from a stopped print. Never talks to the printer.")
     ap.add_argument("--gcode", required=True, help="the ORIGINAL G-code")
@@ -272,15 +302,15 @@ def main(argv=None) -> int:
     except (JobError, OSError) as e:
         print("REFUSED:", e, file=sys.stderr)
         return 2
-    import os
     os.makedirs(a.out_dir, exist_ok=True)
-    with open(os.path.join(a.out_dir, "job.json"), "w") as f:
-        json.dump(job, f, indent=2)
     try:
-        with open(os.path.join(a.out_dir, a.resume_name), "x", errors="surrogateescape") as f:   # never overwrite a file
-            f.write("\n".join(resume))
+        write_outputs(os.path.join(a.out_dir, "job.json"), os.path.join(a.out_dir, a.resume_name),
+                      json.dumps(job, indent=2), "\n".join(resume))
     except FileExistsError:
         print("REFUSED: %s already exists in the output directory" % a.resume_name, file=sys.stderr)
+        return 2
+    except OSError as e:
+        print("REFUSED: could not write the output files: %s" % e, file=sys.stderr)
         return 2
     print(json.dumps({k: job[k] for k in ("stop", "overlap", "resume", "part", "temps")}, indent=2))
     return 0

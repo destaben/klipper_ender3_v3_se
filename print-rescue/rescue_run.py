@@ -23,6 +23,7 @@ import urllib.parse
 import urllib.request
 from typing import Callable, Dict, List, Optional, Tuple
 
+import geometry
 import machine_profile as mp
 
 
@@ -122,6 +123,12 @@ class Runner:
             raise RescueError("GUARD: probe point over the part")
         if self.hits_part(x, y):
             raise RescueError("GUARD: head footprint overlaps the part at the probe spot")
+        # The phase 1 guard, on top of the checks above: x_max_safe, the cutter-lever zone, the bed and the part margin for the
+        # probe point, and the head tiers at probe height. It can only add refusals.
+        p = self.part
+        v = geometry.check_probe_spot({"x": x, "y": y}, geometry.Part(p["x0"], p["x1"], p["y0"], p["y1"], p["top"]), self.profile)
+        if not v.ok:
+            raise RescueError("GUARD: " + "; ".join(v.reasons))
 
     # -- motion helpers ----------------------------------------------------
     def move_xy(self, x: float, y: float, z_now: float, f: int = 6000):

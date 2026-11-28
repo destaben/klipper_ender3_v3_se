@@ -14,6 +14,7 @@ JOB = {
     "temps": {"bed": 60, "nozzle": 220},
 }
 REAR = (134.0, 215.0)
+FAR_PART = {"x0": 10.0, "x1": 40.0, "y0": 100.0, "y1": 130.0, "top": 81.6}
 
 
 class FakeMoonraker:
@@ -114,6 +115,20 @@ class TestGuards(unittest.TestCase):
             self.r.check_probe_spot(110.0, 30.0)   # the head would sweep over the part
         self.r.check_probe_spot(*REAR)
 
+    def test_probe_spot_past_x_max_safe_is_refused_when_the_head_clears_the_part(self):
+        # Regression: only the bed and x_max were checked, so X=210 (past x_max_safe 205) passed whenever the head box
+        # missed the part. This part is far from X=210, so only the x_max_safe rule can refuse the spot.
+        self.r.part = FAR_PART
+        with self.assertRaises(rr.RescueError) as cm:
+            self.r.check_probe_spot(210.0, 100.0)
+        self.assertIn("x_max_safe", str(cm.exception))
+
+    def test_probe_spot_in_the_cutter_lever_zone_is_refused(self):
+        self.r.part = FAR_PART
+        with self.assertRaises(rr.RescueError) as cm:
+            self.r.check_probe_spot(205.0, 60.0)   # X=205 is inside the cutter lever zone (X >= 205), x_max_safe is not exceeded
+        self.assertIn("cutter lever", str(cm.exception))
+
     def test_margin_grows_the_head_box_only_when_unverified(self):
         a, _ = make(FakeMoonraker())
         self.assertTrue(a.unverified)
@@ -146,6 +161,18 @@ class TestRun(unittest.TestCase):
             r, out = make(f, allow=allow)
             self.assertEqual(r.run(), 1, name)
             self.assertEqual(f.cmds, [], "%s: no command may reach the printer, got %s" % (name, f.cmds))
+
+    def test_a_probe_spot_past_x_max_safe_is_refused_by_preflight_and_dry_run_without_any_command(self):
+        for dry in (False, True):
+            f = FakeMoonraker()
+            r, out = make(f, dry_run=dry)
+            r.part = FAR_PART
+            r.job["resume"]["park_xy"] = [25.0, 115.0]   # inside FAR_PART, so the probe spot is the refusal under test
+            r.probe_spot = (210.0, 100.0)
+            self.assertEqual(r.run(), 1, "dry_run=%s" % dry)
+            self.assertTrue(any("x_max_safe" in l for l in out), out)
+            self.assertEqual(f.cmds, [], "dry_run=%s: no command may reach the printer" % dry)
+            self.assertEqual([c for c in f.calls if c[0] != "GET"], [], "dry_run=%s: only reads are allowed" % dry)
 
     def test_a_failure_after_motion_started_still_cools_and_lifts(self):
         f = FakeMoonraker()
