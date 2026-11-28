@@ -16,6 +16,7 @@ and adds --margin mm on every side of the head box.
 import argparse
 import json
 import math
+import signal
 import sys
 import time
 import urllib.error
@@ -27,8 +28,19 @@ import geometry
 import machine_profile as mp
 
 
+ABORT_LIFT = 10  # mm the abort cleanup raises the head
+
 class RescueError(RuntimeError):
     pass
+
+
+class Terminated(BaseException):
+    """Raised by the SIGTERM handler. A BaseException, so no step's `except Exception` swallows it: the run cools and lifts,
+    then the process exits non-zero."""
+
+
+def on_sigterm(signum, frame):
+    raise Terminated("SIGTERM")
 
 
 def http_api(host: str) -> Callable:
@@ -201,6 +213,16 @@ class Runner:
                                                                          self.head["right"], self.head["front"], self.head["back"]))
 
     def power_cycle_and_rebuild(self):
+        # Z after a latched probe is unknown and the head may be low over the part. ASSUMPTIONS (unverified on hardware):
+        # (a) the real Z is not below z_off (the lower bound the probe logic uses); (b) the real Z is not above the highest
+        # height this run commanded (lift_z, or the lower bound if that is higher). The lift is refused before any power is
+        # cut when even the worst case under (b) would reach within 5 mm of the Z axis maximum.
+        lo = self.z_off
+        target = self.part["top"] + self.v_clear - self.head["low"]   # the clearance check_xy_move requires
+        top = self.z_max - 5
+        if target > top or max(self.lift_z, self.lb) + (target - lo) + ABORT_LIFT > top:
+            raise RescueError("MANUAL: no safe lift after the power cycle (clearance Z %.1f, worst case %.1f, limit %.1f). "
+                              "Lift the head by hand, then rerun" % (target, max(self.lift_z, self.lb) + (target - lo) + ABORT_LIFT, top))
         self.log("  CR Touch latched: power cycle >= 25 s, then rebuild the reference")
         if not self.dry:
             for action in ("off", "on"):
@@ -221,10 +243,12 @@ class Runner:
                     self.api("POST", "/printer/firmware_restart", {})
         self.gcode("SET_IDLE_TIMEOUT TIMEOUT=14400")
         self.gcode("M140 S%d" % self.job["temps"]["bed"])
-        self.gcode("SET_KINEMATIC_POSITION Z=%s SET_HOMED=z" % self.lift_z)
+        self.log("  Z after the power cycle is unknown: declare %s (lower bound), lift to %.1f, then home" % (lo, target))
+        self.gcode("SET_KINEMATIC_POSITION Z=%s SET_HOMED=z" % lo)
+        self.lift_to(target, cur=lo)   # the lift must succeed: a failure raises here, before G28 can move the head
         self.gcode("G28 X")
         self.gcode("G28 Y")
-        self.move_xy(*self.probe_spot, self.lift_z)
+        self.move_xy(*self.probe_spot, target)
 
     def probe_z(self):
         for _ in range(80):
@@ -243,6 +267,17 @@ class Runner:
                 raise
         raise RescueError("probe loop did not reach the bed")
 
+    def _heater_off(self):
+        # M104 S0 goes first in the cleanup. An interrupt that lands during its request must not skip it, so the request is
+        # sent again (M104 is idempotent); a third interrupt is let through.
+        for attempt in range(3):
+            try:
+                self.gcode("M104 S0")
+                return
+            except (KeyboardInterrupt, Terminated):
+                if attempt == 2:
+                    raise
+
     def abort_hot(self, msg: str):
         self.log("ABORT:", msg)
         if not self.begun:
@@ -250,11 +285,17 @@ class Runner:
             # was: the cleanup below would switch off a running job's nozzle and raise its Z.
             self.log("  (nothing was sent to the printer)")
             return
+        if self.dry:
+            return
         try:
-            if not self.dry:
-                self.gcode("M104 S0")
+            self._heater_off()
+        except Exception as e:  # the lift below must still run: it takes a hot nozzle off the part
+            self.log("  (heater off failed: %s. CHECK THE NOZZLE HEATER)" % e)
+        try:
+            try:
                 self.gcode("G91")
-                self.gcode("G1 Z10 F300")
+                self.gcode("G1 Z%d F300" % ABORT_LIFT)
+            finally:
                 self.gcode("G90")
         except Exception as e:  # keep the original error visible
             self.log("  (abort cleanup failed: %s)" % e)
@@ -310,6 +351,9 @@ class Runner:
         except Exception as e:
             self.abort_hot(str(e))
             return 1
+        except BaseException as e:  # Ctrl-C or SIGTERM: cool and lift like any failure, then let the interrupt go on
+            self.abort_hot("interrupted (%s)" % type(e).__name__)
+            raise
 
 
 def main(argv=None) -> int:
@@ -332,7 +376,15 @@ def main(argv=None) -> int:
         return 2
     r = Runner(http_api(a.host), profile, job, (x, y), margin=a.margin, allow_unverified=a.allow_unverified,
                dry_run=a.dry_run, z_lower_bound=a.z_lower_bound)
-    return r.run()
+    signal.signal(signal.SIGTERM, on_sigterm)
+    try:
+        return r.run()   # a run that began has already cooled and lifted when an interrupt comes out of it
+    except KeyboardInterrupt:
+        print("INTERRUPTED: stopped (if the run had begun, heater off and lift were sent first)", file=sys.stderr)
+        return 130
+    except Terminated:
+        print("TERMINATED: stopped (if the run had begun, heater off and lift were sent first)", file=sys.stderr)
+        return 143
 
 
 if __name__ == "__main__":

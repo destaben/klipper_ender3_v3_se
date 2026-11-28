@@ -21,7 +21,7 @@ class FakeMoonraker:
     """Just enough of Moonraker/Klipper to run the sequence: tracks X/Y/Z, relative mode, temperatures and the command log."""
 
     def __init__(self, probe_script=None, z_offset=2.96, queue=None, files=None, bed=60.0, print_state="standby"):
-        self.cmds, self.calls, self.xy_moves = [], [], []
+        self.cmds, self.calls, self.xy_moves, self.home_z = [], [], [], []
         self.x = self.y = self.z = 0.0
         self.rel = False
         self.probe_script = list(probe_script or ["ok"])
@@ -41,8 +41,10 @@ class FakeMoonraker:
             self.z = float(cmd.split("Z=")[1].split()[0])
         elif cmd == "G28 X":
             self.x = -6.0
+            self.home_z.append(self.z)
         elif cmd == "G28 Y":
             self.y = -14.0
+            self.home_z.append(self.z)
         elif cmd.startswith("G1 "):
             d = {}
             for tok in cmd.split()[1:]:
@@ -182,6 +184,44 @@ class TestRun(unittest.TestCase):
         self.assertIn("M104 S0", f.cmds)
         self.assertIn("G1 Z10 F300", f.cmds)
 
+    def test_the_safe_lift_check_counts_the_abort_lift_and_cuts_no_power(self):
+        # 155 + 83.64 stays under the limit (245) on its own, but not with the 10 mm lift of a later abort.
+        f = FakeMoonraker(probe_script=["alarm", "ok"])
+        r, out = make(f)
+        r.lift_z = 155.0
+        self.assertEqual(r.run(), 1)
+        self.assertTrue(any("no safe lift" in l for l in out), out)
+        self.assertFalse([p for _, p in f.calls if p.startswith("/machine/device_power")])
+
+    def test_a_failed_heater_off_still_lifts_and_restores_absolute_mode(self):
+        f = FakeMoonraker()
+
+        def failing(method, path, data=None, timeout=60):
+            if data and data.get("script") == "M104 S0":
+                raise OSError("connection reset")
+            return f(method, path, data, timeout)
+        r, out = make(failing)
+        r.probe_z = lambda: (_ for _ in ()).throw(rr.RescueError("probe failed"))
+        self.assertEqual(r.run(), 1)
+        self.assertIn("G1 Z10 F300", f.cmds)
+        self.assertFalse(f.rel)
+        self.assertTrue(any("heater off failed" in l for l in out), out)
+
+    def test_an_interrupt_on_the_relative_mode_request_still_restores_absolute_mode(self):
+        f = FakeMoonraker()
+        r, out = make(f)
+        r.begun = True
+        original = r.gcode
+
+        def interrupted(cmd, *a, **kw):
+            original(cmd, *a, **kw)
+            if cmd == "G91":
+                raise KeyboardInterrupt
+        r.gcode = interrupted
+        with self.assertRaises(KeyboardInterrupt):
+            r.abort_hot("x")
+        self.assertFalse(f.rel)
+
     def test_full_sequence_order_and_height_of_every_xy_move(self):
         f = FakeMoonraker(probe_script=["notrigger", "ok"])
         r, out = make(f)
@@ -223,6 +263,111 @@ class TestRun(unittest.TestCase):
         self.assertLess(paths.index("/machine/device_power/off?printer"), paths.index("/machine/device_power/on?printer"))
         self.assertEqual(f.cmds.count("G28 X"), 2)
         self.assertEqual(f.started, "resume_test.gcode")
+
+    def test_power_cycle_declares_the_lower_bound_and_lifts_before_homing(self):
+        # Regression: the power-cycle path declared Z=lift_z before G28 X/Y, although the head may be low over the part.
+        f = FakeMoonraker(probe_script=["alarm", "ok"])
+        r, out = make(f)
+        self.assertEqual(r.run(), 0, out)
+        c = f.cmds
+        before_rehome = c[:[i for i, x in enumerate(c) if x == "G28 X"][1]]
+        declared = max(i for i, x in enumerate(before_rehome) if x.startswith("SET_KINEMATIC_POSITION Z="))
+        self.assertEqual(before_rehome[declared], "SET_KINEMATIC_POSITION Z=2.96 SET_HOMED=z")
+        lift = before_rehome[declared + 1:]
+        self.assertEqual(lift[0], "G91")
+        self.assertTrue(any(x.startswith("G1 Z") for x in lift))
+        self.assertEqual(lift[-1], "G90")
+        # clearance height: part top + the 5 mm margin of check_xy_move, with the head tier starting at the nozzle (z_from 0)
+        self.assertTrue(all(z >= 86.6 - 0.05 for z in f.home_z[2:]), f.home_z)
+
+    def test_power_cycle_refuses_when_no_lift_is_safe_and_cuts_no_power(self):
+        f = FakeMoonraker(probe_script=["alarm", "ok"])
+        r, out = make(f)
+        r.lift_z = 240.0   # the head may already be at 240; a lift of 84 mm more would reach 324 mm, past the 250 mm axis
+        self.assertEqual(r.run(), 1)
+        self.assertTrue(any("MANUAL" in l for l in out), out)
+        self.assertEqual([p for _, p in f.calls if "device_power" in p], [])
+        self.assertEqual(f.cmds.count("G28 X"), 1)
+        self.assertEqual(f.cmds.count("G28 Y"), 1)
+
+    def test_a_lift_that_cannot_be_commanded_stops_before_homing(self):
+        f = FakeMoonraker(probe_script=["alarm", "ok"])
+        original = f._script
+
+        def refusing(cmd):
+            if cmd.startswith("G1 Z") and any(p.endswith("/device_power/on?printer") for _, p in f.calls):
+                f.cmds.append(cmd)
+                return {"error": {"message": "Move out of range"}}
+            return original(cmd)
+        f._script = refusing
+        r, out = make(f)
+        self.assertEqual(r.run(), 1)
+        self.assertEqual(f.cmds.count("G28 X"), 1)
+        self.assertIn("M104 S0", f.cmds)
+
+    def test_ctrl_c_during_a_run_cools_and_lifts_then_propagates(self):
+        f = FakeMoonraker()
+        r, out = make(f)
+        r.probe_z = lambda: (_ for _ in ()).throw(KeyboardInterrupt())
+        with self.assertRaises(KeyboardInterrupt):
+            r.run()
+        self.assertIn("M104 S0", f.cmds)
+        self.assertIn("G1 Z10 F300", f.cmds)
+        self.assertLess(f.cmds.index("M104 S0"), f.cmds.index("G1 Z10 F300"))
+
+    def test_sigterm_during_a_run_cools_and_lifts_then_propagates(self):
+        f = FakeMoonraker()
+        r, out = make(f)
+        r.probe_z = lambda: (_ for _ in ()).throw(rr.Terminated("SIGTERM"))
+        with self.assertRaises(rr.Terminated):
+            r.run()
+        self.assertIn("M104 S0", f.cmds)
+        self.assertIn("G1 Z10 F300", f.cmds)
+
+    def test_the_sigterm_handler_turns_the_signal_into_a_stop(self):
+        with self.assertRaises(rr.Terminated):
+            rr.on_sigterm(15, None)
+
+    def test_a_second_interrupt_during_cleanup_does_not_skip_the_heater_off(self):
+        f = FakeMoonraker()
+        r, out = make(f)
+        r.probe_z = lambda: (_ for _ in ()).throw(KeyboardInterrupt())
+        original = f._script
+        hits = []
+
+        def interrupted_once(cmd):
+            if cmd == "M104 S0" and not hits:
+                hits.append(cmd)
+                f.cmds.append(cmd)
+                raise KeyboardInterrupt()
+            return original(cmd)
+        f._script = interrupted_once
+        with self.assertRaises(KeyboardInterrupt):
+            r.run()
+        self.assertEqual(f.cmds[-5:], ["M104 S0", "M104 S0", "G91", "G1 Z10 F300", "G90"])
+
+    def test_ctrl_c_during_preflight_sends_nothing(self):
+        f = FakeMoonraker()
+        r, out = make(f)
+        r.preflight = lambda: (_ for _ in ()).throw(KeyboardInterrupt())
+        with self.assertRaises(KeyboardInterrupt):
+            r.run()
+        self.assertEqual(f.cmds, [])
+
+    def test_a_refused_lift_in_the_cleanup_still_restores_absolute_mode(self):
+        f = FakeMoonraker()
+        original = f._script
+
+        def refusing_lift(cmd):
+            if cmd == "G1 Z10 F300":
+                f.cmds.append(cmd)
+                return {"error": {"message": "lift refused"}}
+            return original(cmd)
+        f._script = refusing_lift
+        r, out = make(f)
+        r.probe_z = lambda: (_ for _ in ()).throw(rr.RescueError("probe failed"))
+        self.assertEqual(r.run(), 1)
+        self.assertEqual(f.cmds[-4:], ["M104 S0", "G91", "G1 Z10 F300", "G90"])
 
     def test_cold_bed_is_refused(self):
         f = FakeMoonraker(bed=30.0)

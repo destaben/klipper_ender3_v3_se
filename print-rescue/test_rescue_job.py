@@ -81,6 +81,21 @@ class TestResumeLine(unittest.TestCase):
         m = re.match(r"^G1 X([\d.]+) Y([\d.]+)", self.lines[i - 1])
         self.assertEqual((x, y), (float(m.group(1)), float(m.group(2))))
 
+    def test_park_point_follows_a_g0_travel_before_the_resume_line(self):
+        # The travel is G0 (not G1): the nozzle is at (50, 60) before the resume line, not at the last G1 end (20, 20).
+        lines = ["G90", "G1 X20 Y20 E1.2", "G0 F9000 X50 Y60", "G1 X52 Y60 E1.3"]
+        i = rj.pick_resume_line(lines, 3, 0)
+        self.assertEqual(i, 3)
+        self.assertEqual(rj.park_point(lines, i), (50.0, 60.0))
+
+    def test_park_point_keeps_the_axis_a_move_does_not_name(self):
+        lines = ["G1 X20 Y30 E1.2", "G0 X50", "G1 X52 Y60 E1.3"]
+        self.assertEqual(rj.park_point(lines, 2), (50.0, 30.0))
+
+    def test_park_point_ignores_a_comment_that_looks_like_a_move(self):
+        lines = ["G1 X20 Y20 E1.2", "G0 X50 Y60 ; X99 Y99", "G1 X52 Y60 E1.3"]
+        self.assertEqual(rj.park_point(lines, 2), (50.0, 60.0))
+
     def test_layer_state_and_temperatures(self):
         i = rj.pick_resume_line(self.lines, self.exit_idx, 40)
         ls = rj.layer_state(self.lines, i)

@@ -141,14 +141,17 @@ def pick_resume_line(lines: List[str], exit_idx: int, overlap_bytes: int) -> int
 
 
 def park_point(lines: List[str], i: int) -> Tuple[float, float]:
-    """XY where the nozzle must be before line i runs: the end point of the previous G1 with X and Y."""
-    j = i - 1
-    while j >= 0 and not re.match(r"^G1 X" + NUM + r" Y" + NUM, lines[j]):
-        j -= 1
-    if j < 0:
+    """XY where the nozzle is before line i runs: the position after the last G0/G1 move before i. X and Y are tracked
+    separately, so a move that names one axis keeps the other (absolute coordinates assumed, G90)."""
+    x = y = None
+    for ln in lines[:i]:
+        if not ln.startswith(("G1 ", "G0 ")):
+            continue
+        d = {k: float(v) for k, v in re.findall(r"([XY])(" + NUM + ")", ln.split(";", 1)[0])}
+        x, y = d.get("X", x), d.get("Y", y)
+    if x is None or y is None:
         raise JobError("no earlier XY move")
-    m = re.match(r"^G1 X(" + NUM + r") Y(" + NUM + ")", lines[j])
-    return float(m.group(1)), float(m.group(2))
+    return x, y
 
 
 def layer_state(lines: List[str], i: int) -> Dict[str, object]:

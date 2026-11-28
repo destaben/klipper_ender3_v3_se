@@ -110,7 +110,7 @@ python3 print-rescue/rescue_job.py \
   window used: the tool uses the last 100 s of `printing` polls. **For incident 6 the run used `--rate-bps 1543`, which gives resume line
   810522 and a file byte-identical to the one that printed; the default window (1843 B/s) would have chosen line 810482.**
 * The resume line is always a plain extrusion `G1 X.. Y.. E<positive>` (never a wipe retraction), so the nozzle restarts mid-bead on
-  printed material with the filament at its nominal position. The park point is the end of the previous XY move.
+  printed material with the filament at its nominal position. The park point is the position after the previous G0/G1 move (X and Y tracked separately, so a G0 travel counts).
 * The resume file keeps the slicer header and thumbnails, then a state-only preamble: `CANCEL_PRINTER_SHUTDOWN`, `M117`, `G90 G21 M83`,
   `EXCLUDE_OBJECT_DEFINE`, pressure advance, velocity limit, `M106`, `M140`/`M104` from the file, `G92 E0`, `EXCLUDE_OBJECT_START`, `G17`,
   the last feed rate, `SET_PRINT_STATS_INFO TOTAL_LAYER/CURRENT_LAYER` (and one per later layer). No motion, heating, mesh or probe.
@@ -146,7 +146,12 @@ Do a `--dry-run` first: it reads the printer and prints every command without se
    `SET_KINEMATIC_POSITION Z=2.96` is taken as a lower bound and the stroke repeats (**open finding 2 of the handoff:** the head stopped
    at the end of the stroke, below `z_offset`, so the next move can land low; this has not been fixed or measured) (each repeat descends at most 5.96 mm). On a trigger:
    `SET_KINEMATIC_POSITION Z=2.96`. If `PROBE` answers `Probe triggered prior to movement` or `Failed to verify BLTouch probe is raised`, the
-   script powers the printer off >= 25 s, on, restarts Klippy as needed, re-declares the lower bound, re-homes X/Y and probes again.
+   script powers the printer off >= 25 s, on, restarts Klippy as needed, then rebuilds the Z reference: it declares `z_offset` (2.96) as
+   the lower bound, lifts by relative moves to the clearance height (part top + 5 mm, 86.6 for this part), homes X/Y and probes again.
+   It refuses before cutting power if even the worst case (the head at `lift_z`, 120, plus the 10 mm abort lift) would reach
+   within 5 mm of the Z maximum (250). **Precondition, not checked by the code:** the head was not lifted by hand more than
+   about 30 mm before the run; Z is never read back, so a higher head can be driven into the top of the axis.
+   **Untested on hardware:** see "Power-cycle lift" below; do not use it live before the owner's physical test.
    (2026-11-08: the first stroke of 123 mm had no trigger, the second triggered 5.14 mm later: the head had been lifted about 11 mm by hand.)
 5. **Heat and purge at the probe spot** (bare bed, 10 mm up): `M104`, wait, 12 s soak, `M83`, extrude 10 mm, retract 2.5 mm.
 6. Lift to Z 100 (the hot dwell clock starts at the next line), load the bed mesh (profile `bed_mesh_profile`), travel to the park point at
@@ -155,7 +160,9 @@ Do a `--dry-run` first: it reads the printer and prints every command without se
    Z by about 0.04). Prime +2.5 mm (nominal filament, since the first resumed line is a bead).
 8. Abort if the hot dwell exceeded the limit, else `POST /printer/print/start` of the resume file.
 
-On any failure after the nozzle is hot: `M104 S0` and a 10 mm lift. The head-vs-part guard checks every XY move along its path (every
+On any failure after the run has begun (the first command has been sent): `M104 S0` first, then a 10 mm lift (also when `M104`
+fails: check the heater), with relative mode restored in a `finally`. Ctrl-C and SIGTERM do the same and then exit 130 or 143; a second Ctrl-C during the cleanup does not skip `M104 S0`. A
+refusal in preflight sends nothing. The head-vs-part guard checks every XY move along its path (every
 2 mm) against the head box (+ margin when unverified) whenever the lowest point of the head is below part top + 5 mm; the probe spot is
 refused if the probe point or the head box touches the part (the front spot nozzle Y30 is refused because the crossbar would sweep over the
 part).
@@ -190,6 +197,23 @@ lines in the kernel stream are counted in `events.txt` without stopping.
 * Hypothesis, unproven: the alarm follows a power cut, an emergency stop or a power-on with the pin deploying against or next to the part.
   Power-cycle with the head high over the bare bed, never a few mm above the part.
 
+## Power-cycle lift (untested on hardware)
+
+The rebuild after a latched probe declares `z_offset` as a lower bound and lifts before any `G28`. Nothing here has run on a printer.
+Before any live use the owner must run it as a physical test, with the head low over bare bed well away from the part and a finger on the
+emergency stop. Every assumption below is unverified:
+
+1. The real Z is not below `z_offset` (2.96). If it is, the lift ends lower than the clearance height (86.6) and `G28 X`/`G28 Y` can move the
+   head over the part. Homing is not guarded: the runner sends `G28` directly.
+2. The real Z is not above `lift_z` (120), or the lower bound if that is higher, which is the highest height the run commands. A hand move
+   or a sag during the power cut would break this. The refusal check uses this worst case, so the top of the axis is only checked against it.
+3. Klipper's believed Z is not corrected by the lift. After the lift the belief is 86.6. If the head was actually at 120 (the case after
+   `Probe triggered prior to movement`, where the probe did not move), the real head ends at 203.6, 117 mm above the belief, until a
+   successful probe re-declares Z. How the probe loop behaves across that gap has not been measured. A possible fix, for the owner to
+   decide: after `prior to movement`, declare `lift_z` and skip the lift, since the head did not move.
+4. The head is at the probe spot when the lift starts. The probe spot is outside the part footprint, so the vertical lift is clear of the part.
+5. `Z` is not read back after the lift (Klipper has no position sensor here), so the lift is trusted, not measured.
+
 ## Validation record (what was actually run)
 
 | Date | Part | Stop | Resume line / method | Result |
@@ -218,5 +242,8 @@ python3 -m unittest discover -s print-rescue -v     # includes test_rescue_job.p
 
 `test_rescue_run.py` checks: R13 refusal sends no motion; command order (lower bound declared before `G28`, probe after homing, print start last);
 every XY move happens above the clearance or with the head clear of the part; a latched probe power-cycles and recovers; cold bed, wrong
-`z_offset`, missing file and queued job are refused; the hot-dwell limit cools and lifts instead of starting; `--dry-run` sends nothing.
+`z_offset`, missing file and queued job are refused; the hot-dwell limit cools and lifts instead of starting; `--dry-run` sends nothing;
+the power-cycle rebuild declares `z_offset`, lifts to the clearance height before any `G28`, and refuses with no power cut when no safe lift
+exists; Ctrl-C and SIGTERM cool and lift, a second interrupt does not skip `M104 S0`, a refused preflight sends nothing; the park point
+follows `G0` travel.
 Disabling the geometry guard, the dwell check or the R13 check makes these tests fail (checked by hand).
