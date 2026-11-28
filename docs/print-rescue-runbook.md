@@ -1,9 +1,9 @@
 # Print rescue runbook: resume a stopped print in one pass, without AI
 
 > **Hold: do not run `rescue_run.py` against a printer until the open review findings in
-> [print-rescue-handoff-2026-11-08.md](print-rescue-handoff-2026-11-08.md) are closed.** As of 2026-11-10 findings 2 (the "no trigger"
-> redeclaration of Z), 4 (the second job builder skips the planner's refusals) and 1 (a safety review of `rescue_run.py`) are still
-> open; 3 and 5 are fixed. The procedure below describes what was validated live, not a gate that has been cleared.
+> [print-rescue-handoff-2026-11-08.md](print-rescue-handoff-2026-11-08.md) are closed.** As of 2026-11-28 findings 4 (the second job
+> builder skips the planner's refusals) and 1 (a safety review of `rescue_run.py`) are still open; 2 (the "no trigger" repeat), 3 and 5 are
+> changed or fixed, and 2 is untested on hardware. The procedure below describes what was validated live, not a gate that has been cleared.
 
 Status: **prototype, validated live twice** (2026-11-08, same part, two different stops). It moves the machine. Read
 [print-rescue.md](print-rescue.md) for the design, the refusal catalogue (R01-R22) and the known issues; this file is the
@@ -142,9 +142,11 @@ Do a `--dry-run` first: it reads the printer and prints every command without se
    fork's `safe_z_home` would otherwise fake Z=0). A hand-lifted head makes the true Z higher, and the lower bound is the safe side in both
    directions. Lift in 10 mm relative steps to 120 (never past the Z maximum minus 5), `G28 X`, `G28 Y` (the bed moves, so the head is high),
    move to the probe spot.
-4. **`PROBE` loop.** A stroke is bounded by declared Z minus -3. If a stroke ends without a trigger the pin cannot be below `z_offset`, so
-   `SET_KINEMATIC_POSITION Z=2.96` is taken as a lower bound and the stroke repeats (**open finding 2 of the handoff:** the head stopped
-   at the end of the stroke, below `z_offset`, so the next move can land low; this has not been fixed or measured) (each repeat descends at most 5.96 mm). On a trigger:
+4. **One `PROBE` stroke.** The stroke is bounded by declared Z minus -3. **If it ends without a trigger the run stops** (heater off,
+   10 mm lift, manual intervention): a silent probe must never be driven further down. Check the probe pin. **The head is now low: do not rerun yet.** A rerun assumes the real head is at or above
+   the layer Z (it homes X/Y after a lift counted from there), so first raise it back by hand to between the layer Z and about 5 mm above
+   it. Higher than about 5.9 mm above the layer Z the stroke cannot reach the bed and the run stops again (on 2026-11-08 the head was
+   about 11 mm up and the earlier repeating version needed a second stroke). On a trigger:
    `SET_KINEMATIC_POSITION Z=2.96`. If `PROBE` answers `Probe triggered prior to movement` or `Failed to verify BLTouch probe is raised`, the
    script powers the printer off >= 25 s, on, restarts Klippy as needed, then rebuilds the Z reference: it declares `z_offset` (2.96) as
    the lower bound, lifts by relative moves to the clearance height (part top + 5 mm, 86.6 for this part), homes X/Y and probes again.

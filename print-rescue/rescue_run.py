@@ -251,21 +251,16 @@ class Runner:
         self.move_xy(*self.probe_spot, target)
 
     def probe_z(self):
-        for _ in range(80):
-            try:
-                self.gcode("PROBE PROBE_SPEED=5", timeout=300)
-                self.gcode("SET_KINEMATIC_POSITION Z=%s SET_HOMED=z" % self.z_off)
-                return
-            except RescueError as e:
-                m = str(e)
-                if "prior to movement" in m or "Failed to verify" in m:
-                    raise
-                if "no trigger" in m.lower():
-                    self.log("  no trigger in this stroke: the pin cannot be below z_offset, declare it as the lower bound and repeat")
-                    self.gcode("SET_KINEMATIC_POSITION Z=%s SET_HOMED=z" % self.z_off)
-                    continue
-                raise
-        raise RescueError("probe loop did not reach the bed")
+        try:
+            self.gcode("PROBE PROBE_SPEED=5", timeout=300)
+        except RescueError as e:
+            if "no trigger" in str(e).lower():
+                # Never repeat: with a silent probe every further stroke drives the nozzle lower.
+                raise RescueError("MANUAL: the probe stroke ended without a trigger: check the probe pin, with a finger on the "
+                                  "emergency stop. The head is now LOW: do not rerun until it is back between the layer Z (%s) "
+                                  "and 5 mm above it (%s)" % (self.lb, e)) from e
+            raise
+        self.gcode("SET_KINEMATIC_POSITION Z=%s SET_HOMED=z" % self.z_off)
 
     def _heater_off(self):
         # M104 S0 goes first in the cleanup. An interrupt that lands during its request must not skip it, so the request is

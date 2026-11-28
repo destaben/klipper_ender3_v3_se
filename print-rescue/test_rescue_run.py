@@ -223,7 +223,7 @@ class TestRun(unittest.TestCase):
         self.assertFalse(f.rel)
 
     def test_full_sequence_order_and_height_of_every_xy_move(self):
-        f = FakeMoonraker(probe_script=["notrigger", "ok"])
+        f = FakeMoonraker(probe_script=["ok"])
         r, out = make(f)
         self.assertEqual(r.run(), 0, out)
         c = f.cmds
@@ -240,6 +240,18 @@ class TestRun(unittest.TestCase):
         # every XY move happened at Z >= part top + clearance, or with the head box clear of the part
         for z, x, y in f.xy_moves:
             self.assertTrue(z >= 86.6 or not r.hits_part(x, y), (z, x, y))
+
+    def test_a_stroke_without_a_trigger_stops_the_run(self):
+        # A silent probe must not be driven further down: no second stroke and no new Z declaration.
+        f = FakeMoonraker(probe_script=["notrigger", "ok"])
+        r, out = make(f)
+        self.assertEqual(r.run(), 1, out)
+        self.assertEqual(f.cmds.count("PROBE PROBE_SPEED=5"), 1)
+        after = f.cmds[f.cmds.index("PROBE PROBE_SPEED=5") + 1:]
+        self.assertFalse([c for c in after if c.startswith("SET_KINEMATIC_POSITION")], after)
+        self.assertEqual(after, ["M104 S0", "G91", "G1 Z10 F300", "G90"])
+        self.assertTrue(any("check the probe pin" in l for l in out), out)
+        self.assertIsNone(f.started)
 
     def test_a_failed_power_off_stops_the_run_and_cools(self):
         f = FakeMoonraker(probe_script=["alarm", "ok"])
