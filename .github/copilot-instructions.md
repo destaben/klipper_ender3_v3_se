@@ -62,7 +62,7 @@ This repository manages an **Ender 3 V3 SE** 3D printer running **Klipper** firm
 ├── Dockerfile-mmu-fallback       # Optional virtual Pico MMU image (watcher + virtual MCU)
 ├── mmu-fallback/                 # Watcher (mmu_link.py), run_virtual.sh and unit tests
 ├── print-rescue/                 # Read-only print rescue planner (phase 1) and unit tests
-├── scripts/                      # rpi-metrics.sh (Pi health metrics), install-rpi-cron.sh and unit tests
+├── scripts/                      # rpi-metrics.sh (Pi health metrics), install-rpi-cron.sh, klipper-wait-mmu.sh (klipper start wait) and unit tests
 ├── textfile/                     # node-exporter textfile collector output (git-ignored)
 ├── serial-links/                 # Tracked default symlink for the Pico MMU serial path
 ├── sim/                          # Virtual printer: boots the config to "ready" in CI
@@ -112,6 +112,7 @@ This repository manages an **Ender 3 V3 SE** 3D printer running **Klipper** firm
 | `./chopper-resonance-tuner/` | `/home/klipper/chopper-resonance-tuner` (and `gcode_shell_command.py` into `klippy/extras`) | klipper |
 | `./moonraker-timelapse/component/timelapse.py` | `/opt/moonraker/moonraker/components/timelapse.py` | moonraker |
 | `${MMU_LINK_DIR:-./serial-links}` (a host path, or the `mmu-links` tmpfs volume) | `/run/klipper` (ro in klipper, rw in the sidecars) | klipper, mmu-fallback, mmu-virtual (`mmu-fallback` profile) |
+| `./scripts/klipper-wait-mmu.sh` | `/usr/local/bin/klipper-wait-mmu.sh` (ro; first step of klipper's `command`) | klipper |
 | `/dev` | `/dev` (ro in mmu-fallback) | klipper, mmu-fallback, mmu-virtual (the last two are `mmu-fallback` profile only) |
 
 ## Coding Conventions

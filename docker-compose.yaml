@@ -44,12 +44,18 @@ services:
     restart: unless-stopped
     container_name: klipper
     privileged: true
+    # Waits for the MMU links first (docs/virtual-mmu.md, "Startup gating of klipper").
     command:
+      - /bin/sh
+      - /usr/local/bin/klipper-wait-mmu.sh
       - /home/klipper/klippy-env/bin/python
       - /home/klipper/klipper/klippy/klippy.py
       - /opt/printer_data/config/printer.cfg
       - -a
       - /opt/printer_data/config/klippy_uds
+    environment:
+      PRINTER_MODE: ${PRINTER_MODE:-real}
+      MMU_LINKS_WAIT: ${MMU_LINKS_WAIT:-60}
     volumes:
       - /dev:/dev
       # Klipper configuration
@@ -63,6 +69,13 @@ services:
       # Stable serial path for the Pico MMU (default: symlink to the real device).
       # The mmu-fallback profile can point it at a virtual MCU, see docs/virtual-mmu.md.
       - ${MMU_LINK_DIR:-./serial-links}:/run/klipper:ro
+      # Startup wait for the MMU links, run by `command` above
+      - type: bind
+        source: ./scripts/klipper-wait-mmu.sh
+        target: /usr/local/bin/klipper-wait-mmu.sh
+        read_only: true
+        bind:
+          create_host_path: false
     depends_on:
       # Ignored unless the mmu-fallback profile is enabled
       mmu-fallback:

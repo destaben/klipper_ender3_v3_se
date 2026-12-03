@@ -81,8 +81,8 @@ Runs `print-rescue/test_*.py` (also run by `.github/workflows/print-rescue-test.
 python3 -m unittest discover -s print-rescue -v
 ```
 
-### RPi metrics tests (if you touched `scripts/`)
-Runs `scripts/test_rpi_metrics.py` (also run by `.github/workflows/rpi-metrics-test.yml`). Standard library only; set `RPI_PROMTOOL` to also run `promtool check metrics`:
+### Scripts tests (if you touched `scripts/`)
+Runs `scripts/test_*.py` (`test_rpi_metrics.py` and `test_klipper_wait_mmu.py`; also run by `.github/workflows/rpi-metrics-test.yml`). Standard library only; set `RPI_PROMTOOL` to also run `promtool check metrics`:
 ```bash
 RPI_PROMTOOL="docker run --rm -i --entrypoint promtool prom/prometheus:v2.55.1" python3 -m unittest discover -s scripts -v
 ```
