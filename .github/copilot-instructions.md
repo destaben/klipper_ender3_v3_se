@@ -118,7 +118,7 @@ This repository manages an **Ender 3 V3 SE** 3D printer running **Klipper** firm
 ## Coding Conventions
 
 - **Config files** use Klipper `.cfg` syntax (INI-like). Section headers are `[section_name]`, G-code macros use Jinja2 templating (`{% %}`, `{{ }}`).
-- **Shell scripts** use `bash` with `set -e`. Keep them idempotent.
+- **Shell scripts** use `bash` with `set -e`. Keep them idempotent. The exception is a script that runs inside a container, such as `scripts/klipper-wait-mmu.sh`: it is POSIX `sh` (dash), so no bash-only syntax (`[[ ]]`, arrays).
 - **Docker**: Always use `docker compose` (v2 plugin syntax), not `docker-compose`.
 - **No secrets** should be committed. Credentials live in gitignored files (`config/moonraker.secrets`, `config/klipper_connect.conf`). USB serial paths and LAN addresses are literal values in `config/`, not secrets.
 - When editing `printer.cfg`, never modify the `#*# <--- SAVE_CONFIG --->` block — Klipper manages it automatically.

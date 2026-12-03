@@ -168,13 +168,34 @@ class KlipperWaitMmuTest(unittest.TestCase):
     def test_invalid_wait_warns_and_falls_back_to_the_default(self):
         # Links present, so the fallback of 60 s does not make the test slow.
         self.make_links()
-        for value in ("soon", "-5", "1.5", "99999999999999999999"):
+        for value in ("soon", "-5", "1.5", "1000000000", "99999999999999999999"):
             with self.subTest(value):
                 r = self.run_script(MMU_LINKS_WAIT=value)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertIn("child-ran", r.stdout)
                 self.assertIn("MMU_LINKS_WAIT must be a whole number", r.stderr)
                 self.assertLess(r.elapsed, 10)
+
+    def test_nine_digit_wait_is_valid(self):
+        # The boundary of the digit limit: 9 digits are accepted without a warning.
+        self.make_links()
+        r = self.run_script(MMU_LINKS_WAIT="999999999")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("child-ran", r.stdout)
+        self.assertEqual(r.stderr, "")
+
+    def test_symlink_without_mmu_temp_cfg_still_waits(self):
+        os.symlink(os.path.join(self.tmp, "virtual-pty"), os.path.join(self.links, "mmu"))
+        r = self.run_script(MMU_LINKS_WAIT="1")
+        self.assertIn("MMU links not ready after 1s", r.stderr)
+        self.assertIn("child-ran", r.stdout)
+
+    def test_regular_file_instead_of_symlink_at_mmu_still_waits(self):
+        open(os.path.join(self.links, "mmu_temp.cfg"), "w").close()
+        open(os.path.join(self.links, "mmu"), "w").close()
+        r = self.run_script(MMU_LINKS_WAIT="1")
+        self.assertIn("MMU links not ready after 1s", r.stderr)
+        self.assertIn("child-ran", r.stdout)
 
     def test_huge_wait_without_links_still_waits_the_default(self):
         # Not skipped silently: the value is replaced by 60, so a short outer
