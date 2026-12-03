@@ -142,8 +142,10 @@ docker compose up -d
 ```
 
 `.env.example` sets `MMU_LINK_DIR=mmu-links`, a Docker tmpfs volume declared in
-`docker-compose.yaml`. Docker mounts it when the first container that uses it
-starts, so it exists after every reboot with no host directory and no `sudo`.
+`docker-compose.yaml`. The volume exists after every reboot, with no host
+directory and no `sudo`: Docker mounts it when the first container that uses it
+starts. The link files appear only when mmu-fallback writes them, and `klipper`
+waits for them (see "Startup gating of `klipper`" below).
 Its content is lost when all three containers (klipper, mmu-fallback,
 mmu-virtual) are stopped, for example by `docker compose down`; the sidecar
 writes it again on start. A host path such as `/run/klipper-mmu` also works, but
@@ -160,14 +162,19 @@ overwriting the tracked files.
 | `sim` | Always virtual. One reconcile restart if Klippy is still on the real device, none after that. |
 
 To revert, set `PRINTER_MODE=real`, or delete `.env` and stop the services.
+Turning the profile off also needs `MMU_LINK_DIR` reset: delete `.env`, or remove
+`COMPOSE_PROFILES` and unset `MMU_LINK_DIR` (or set it to `./serial-links`).
 Deleting `.env` does not stop containers that are already running:
 
 ```bash
 docker compose stop mmu-fallback mmu-virtual   # or: docker compose down
 ```
 
-With the profile off, `docker compose up -d` does not start them again. The
-tracked `serial-links/mmu` then points at the real Pico, as before.
+With the profile off and `MMU_LINK_DIR` reset, `docker compose up -d` does not
+start them again. The tracked `serial-links/mmu` then points at the real Pico, as
+before. If `MMU_LINK_DIR` still points at `mmu-links`, nothing writes the links:
+each start waits `MMU_LINKS_WAIT` seconds (see "Startup gating of `klipper`"),
+then Klippy starts without them and fails on the missing include.
 
 ## What the user sees
 
@@ -199,6 +206,29 @@ feature), which does not block `docker compose up`; Klippy then fails to open th
 Pico as it always did. Use `PRINTER_MODE=auto`, or plug the Pico in, to get
 `ready` without it.
 
+`depends_on` is only honoured by `docker compose up`. After a reboot the restart
+policy starts the containers without that order, so `klipper` first waits, in
+`scripts/klipper-wait-mmu.sh`, for `/run/klipper/mmu_temp.cfg`, a symlink at
+`/run/klipper/mmu` and, when `PRINTER_MODE` is not `real`, the pty behind that
+symlink (unless `/run/klipper/print_latch` exists). This mirrors the healthcheck
+above, plus the `mmu_temp.cfg` file, which the healthcheck does not look at. The wait lasts up to `MMU_LINKS_WAIT` seconds (default 60; `0` turns it
+off) and is skipped when the `.tracked-default` marker is present (the tracked
+`./serial-links`). If the links still do not exist when it runs out, `klipper`
+prints a line to stderr and starts anyway. This complements `depends_on`; it does
+not replace it. The added start delay is the time until the links appear, at most
+`MMU_LINKS_WAIT`: for example about 5 s in `auto` mode without a Pico, where the
+sidecar waits `MMU_STARTUP_GRACE` before its first virtual link. The full
+`MMU_LINKS_WAIT` is spent only when the links never appear. With the profile off
+and `MMU_LINK_DIR` not at `./serial-links`, set `MMU_LINKS_WAIT=0` (see
+`.env.example`). A value that is not a whole number of at most 9 digits is
+replaced by 60 with a warning in `docker logs klipper`, so a typo in `.env` does not
+cause a restart loop. The script is bind-mounted as a single file, which Docker
+pins by inode: after a `git pull` that changes `scripts/klipper-wait-mmu.sh`, run
+`docker compose up -d --force-recreate klipper` (while the printer is idle) for the
+running container to see the new version; `git pull` must come before
+`docker compose up -d`, because the mount refuses a missing source file. Rejected alternative: having the sidecar call Moonraker's
+`printer/restart`. That needs Moonraker, and it cancels pending G-code.
+
 The gating has a cost. If the profile is on and `mmu-fallback` never becomes
 healthy (for example `mmu-virtual` cannot create its pty), `klipper` is never
 started and Moonraker shows no Klippy. Before this feature, Klippy would have
@@ -211,7 +241,8 @@ docker logs mmu-virtual            # virtual MCU: pty creation, permission error
 ```
 
 To get out of it, set `PRINTER_MODE=real` in `.env` (the pty is no longer
-required) or remove `COMPOSE_PROFILES=mmu-fallback`, then run
+required), or remove `COMPOSE_PROFILES=mmu-fallback` and reset `MMU_LINK_DIR`
+(unset it, or set it to `./serial-links`; or delete `.env`), then run
 `docker compose up -d` again.
 
 ## Known limits
