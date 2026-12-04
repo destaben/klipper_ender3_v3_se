@@ -59,6 +59,11 @@ trigger: 30
 [bridge]
 # printer_data folder inside the container (see the bind mounts)
 data_dir: /data
-file_info_count: 20
+# Connect's "Printer files" page lists a file only after the bridge has sent
+# its details. This is how many of the newest files are sent up front, so it
+# must cover the whole gcodes folder or older files will not appear in
+# Connect. 1000 covers a full card; the first push parses each file once
+# (about a minute for 215 files on a Pi 3B+). 0 disables the push.
+file_info_count: 1000
 telemetry_interval: 1.0
 log_level: INFO

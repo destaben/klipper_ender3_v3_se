@@ -51,6 +51,29 @@ bridge does not cap upload size, so a large upload can fill the host disk, and a
 full disk also affects Moonraker and Klipper. Keep an eye on free space (`df -h`)
 after large uploads.
 
+## File list in Connect
+
+The **Printer files** page lists a file only after the bridge has sent its
+details (`FILE_INFO`). `file_info_count` in `[bridge]` sets how many of the
+newest files are sent when the bridge starts; files added later are sent within
+10 s. It is not only about thumbnails: a file the bridge has not sent does not
+appear at all. The example config uses `1000`, which covers the whole `gcodes`
+folder. `0` disables the push.
+
+Verified on 2026-12-04 with 215 files in `gcodes/`:
+
+- With the upstream default of 20, the page listed exactly the 20 newest files.
+  Older Orca uploads such as `1x4_PLA_2h55m.gcode` were missing.
+- With `file_info_count: 1000`, the bridge logged `Sent details of 215 file(s)
+  to Connect` and the page listed all 215, with 0 missing and 0 extra when
+  compared by name. The push took about a minute of one CPU core on the Pi 3B+
+  and the container stayed around 29 MB of memory.
+
+Connect does not ask the bridge to browse the folder: the pinned Connect SDK
+(0.8.1) answers `SEND_FILE_INFO` for files but not for folders. Raising
+`file_info_count` is what makes the full list visible, so keep it at least as
+high as the number of files you want Connect to show.
+
 ## Starting a print with the printer powered off
 
 The printer's plug (`[power printer]` in `config/moonraker.conf`) is switched off
