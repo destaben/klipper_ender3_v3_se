@@ -100,9 +100,17 @@ class TestMacro(unittest.TestCase):
 
     def test_macro_only_records_through_its_own_variables(self):
         for m in re.finditer(r"SET_GCODE_VARIABLE\s+(.*)", self.body):
-            self.assertIn("MACRO=RESCUE_REQUEST", m.group(1))
+            self.assertRegex(m.group(1), r"MACRO=RESCUE_(REQUEST|CONFIRM)\b")
         self.assertIn("variable_seq", self.body)
         self.assertIn("variable_stamp", self.body)
+
+    def test_confirm_macro_requires_the_exact_phrase(self):
+        # Klipper parses non-traditional commands as KEY=VALUE, so the phrase must arrive quoted as PHRASE="...".
+        self.assertIn("[gcode_macro RESCUE_CONFIRM]", self.body)
+        self.assertIn("params.PHRASE", self.body)
+        self.assertIn('typed|upper != "I AM AT THE PRINTER"', self.body)
+        self.assertIn("SET_GCODE_VARIABLE MACRO=RESCUE_CONFIRM", self.body)
+        self.assertIn("RESCUE_CONFIRM recorded", self.body)
 
     def test_macro_accepts_a_request_only_when_standby(self):
         self.assertIn('printer.print_stats.state != "standby"', self.body)

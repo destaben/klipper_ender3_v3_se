@@ -30,6 +30,7 @@ class FakePrinter:
         self.state, self.message, self.status, self.filename, self.bed = state, message, status, filename, bed
         self.files = list(files or [filename])
         self.macro = {"seq": 3, "stamp": 120.5}
+        self.confirm = {"seq": 0, "stamp": 0.0}
         self.calls, self.scripts, self.uploads = [], [], {}
         self.queued = []
         self.ready_after_power = ready_after_power
@@ -52,7 +53,8 @@ class FakePrinter:
         if path.startswith("/printer/objects/query?print_stats&virtual_sdcard&toolhead&heater_bed"):
             return {"result": {"status": {"heater_bed": {"temperature": self.bed}}}}
         if path.startswith("/printer/objects/query?gcode_macro"):
-            return {"result": {"status": {"gcode_macro RESCUE_REQUEST": dict(self.macro)}}}
+            name = "gcode_macro RESCUE_CONFIRM" if "RESCUE_CONFIRM" in path else "gcode_macro RESCUE_REQUEST"
+            return {"result": {"status": {name: dict(self.confirm if "CONFIRM" in name else self.macro)}}}
         if path == "/server/job_queue/status":
             return {"result": {"queued_jobs": list(self.queued), "is_paused": False}}
         if path == "/server/job_queue/pause":
@@ -214,6 +216,37 @@ class TestHappyPath(Base):
     def test_the_macro_is_not_queried_without_the_flag(self):
         self.assertEqual(self.rescue().go(), 0)
         self.assertFalse(any("gcode_macro" in c[1] for c in self.p.calls))
+
+    def test_console_confirmation_starts_only_after_the_phrase_in_mainsail(self):
+        self.answers = ["y"]   # the power cycle; in this mode there is no terminal phrase
+        r = self.rescue(confirm_console=True, confirm_timeout=3600)
+        original, polls = r.api, []
+
+        def press(method, path, data=None, timeout=60):
+            if "RESCUE_CONFIRM" in path:
+                polls.append(1)
+                if len(polls) == 3:   # the baseline read by wait_for_confirm, then the typed phrase
+                    self.p.confirm = {"seq": 1, "stamp": 200.0}
+            return original(method, path, data, timeout)
+        r.api = press
+        self.assertEqual(r.go(), 0)
+        self.assertGreaterEqual(len(polls), 3)
+        self.assertTrue(any('RESCUE_CONFIRM PHRASE="I AM AT THE PRINTER"' in l for l in self.lines))
+        self.assertEqual([i.dry for i in FakeRunner.instances if i.spot == r.probe_spot][-1], False)
+
+    def test_console_confirmation_ignores_a_phrase_typed_at_the_terminal(self):
+        self.answers = ["y", rn.PHRASE]
+        self.assertEqual(self.rescue(confirm_console=True, confirm_timeout=60).go(), 2)
+        self.assertIn("no RESCUE_CONFIRM", self.ticket())
+        self.assertTrue(all(i.dry for i in FakeRunner.instances))
+
+    def test_console_confirmation_without_the_macro_stops_before_any_motion(self):
+        original = self.p.api
+        self.p.api = lambda m, p, d=None, t=60: {"result": {"status": {}}} if "RESCUE_CONFIRM" in p else original(m, p, d, t)
+        self.answers = ["y"]
+        self.assertEqual(self.rescue(confirm_console=True).go(), 2)
+        self.assertIn("RESCUE_CONFIRM macro is not installed", self.ticket())
+        self.assertTrue(all(i.dry for i in FakeRunner.instances))
 
     def test_dry_run_only_never_starts_the_live_runner(self):
         self.assertEqual(self.rescue(dry_run_only=True).go(), 0)

@@ -72,7 +72,9 @@ and a hash of the job and resume files.
 
 Since 2026-12-07 the macro is the trigger for the one-command path: run `rescue_now.py --wait-request` (see
 [print-rescue-runbook.md](print-rescue-runbook.md)); it captures the evidence, brings Klippy back to ready, waits for the button,
-builds the job, shows a dry run and asks for the typed phrase. The worker below is the older, two-step path (prepare, then confirm).
+builds the job, shows a dry run and asks for the typed phrase. With `--confirm-console` that last gate is the second macro in the
+same file, `RESCUE_CONFIRM PHRASE="I AM AT THE PRINTER"`, typed in the Mainsail console (the quotes are required). The worker below
+is the older, two-step path (prepare, then confirm).
 
 ## Use (on the worker)
 

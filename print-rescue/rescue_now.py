@@ -12,7 +12,8 @@ It chains the runbook (docs/print-rescue-runbook.md) and stops at the first step
   4. upload the resume file without starting it
   5. pick a bare-bed probe spot: the first candidate the runner's own guard accepts with the margin
   6. wait for the bed, run rescue_run in --dry-run, show the summary
-  7. ask for the typed phrase, then run rescue_run for real with --allow-unverified and the margin (default 25 mm on every side)
+  7. ask for the confirmation, then run rescue_run for real with --allow-unverified and the margin (default 25 mm on every side):
+     the terminal phrase, or with --confirm-console the macro RESCUE_CONFIRM typed in the Mainsail console
   8. always write ticket.md in the run directory, ready to paste into an issue
 
 The head footprint is the owner-stated one from the profile (source `user`, not calipers). Running on it with a margin is the owner's
@@ -42,6 +43,7 @@ DEFAULT_PROFILE = os.path.join(HERE, "profiles", "creality-ender3-v3-se.json")
 DEFAULT_MARGIN = 25.0
 PHRASE = "I AM AT THE PRINTER"
 MACRO_PATH = "/printer/objects/query?" + urllib.parse.quote("gcode_macro RESCUE_REQUEST")
+CONFIRM_PATH = "/printer/objects/query?" + urllib.parse.quote("gcode_macro RESCUE_CONFIRM")
 ABNORMAL = ("klippy_shutdown", "klippy_disconnect", "error", "interrupted", "server_exit")
 # Nozzle X/Y candidates for the probe stroke, rear row first (the spot used live was X134 Y215). The runner's guard decides.
 PROBE_X = (134, 110, 160, 90, 180, 70, 50)
@@ -97,6 +99,7 @@ class Rescue:
                  original: Optional[str] = None, probe_spot: Optional[Tuple[float, float]] = None, dry_run_only: bool = False,
                  release_heat: float = 150.0, release_lift: float = 1.0, release_dwell: float = 8.0,
                  wait_request: bool = False, request_timeout: float = 1800.0,
+                 confirm_console: bool = False, confirm_timeout: float = 900.0,
                  ask: Callable = input, say: Callable = _print, sleep: Callable = time.sleep, now: Callable = time.time,
                  runner_cls=rr.Runner):
         self.api, self.get_bytes, self.upload, self.ssh = api, get_bytes, upload, ssh
@@ -106,6 +109,7 @@ class Rescue:
         self.runner_cls = runner_cls
         self.release = dict(release_heat=release_heat, release_lift=release_lift, release_dwell=release_dwell)
         self.wait_request, self.request_timeout = wait_request, request_timeout
+        self.confirm_console, self.confirm_timeout = confirm_console, confirm_timeout
         self.job: Optional[dict] = None
         self.history: Optional[dict] = None
         self.steps: List[str] = []
@@ -360,6 +364,36 @@ class Rescue:
                 return
         raise Stop("no RESCUE_REQUEST press in %d min: nothing built, nothing moved" % (self.request_timeout / 60))
 
+    # -- 7b. the console confirmation -----------------------------------------------------------------------------------------
+    def confirm_token(self):
+        """The RESCUE_CONFIRM token ("seq@stamp"); None when the macro is not installed."""
+        try:
+            r = self.api("GET", CONFIRM_PATH)
+            m = (r.get("result") or {}).get("status", {}).get("gcode_macro RESCUE_CONFIRM")
+        except (AttributeError, TypeError):
+            return None
+        if not m:
+            return None
+        return "%s@%s" % (m.get("seq"), m.get("stamp"))
+
+    def wait_for_confirm(self):
+        self.step("7b. Wait for the RESCUE_CONFIRM phrase in the Mainsail console")
+        base = self.confirm_token()
+        if base is None:
+            raise Stop("the RESCUE_CONFIRM macro is not installed on this Klippy (config/macros/rescue_request.cfg + restart); "
+                       "nothing moved")
+        self.log('  In the Mainsail console type exactly: RESCUE_CONFIRM PHRASE="%s"' % PHRASE)
+        self.log("  (waits %d min; a phrase typed before this line does not count: type it again)" % (self.confirm_timeout / 60))
+        t0 = self.now()
+        while self.now() - t0 < self.confirm_timeout:
+            self.sleep(5)
+            tok = self.confirm_token()
+            if tok is not None and tok != base:
+                self.log("  confirmation received: %s" % tok)
+                return
+        raise Stop("no RESCUE_CONFIRM in %d min: nothing moved; the bed stays hot, the resume file stays on the printer"
+                   % (self.confirm_timeout / 60))
+
     # -- 4. upload -----------------------------------------------------------------------------------------------------------
     def upload_resume(self):
         self.step("4. Upload the resume file (not started)")
@@ -452,9 +486,12 @@ class Rescue:
             self.wait_bed()   # nothing moves before the bed is back at temperature
             self.log("  Head box: owner-stated, NOT measured, + %g mm on every side (owner decision 2026-12-07)." % self.margin)
             self.log("  Stand at the printer with a finger on the emergency stop for the whole run.")
-            typed = self.ask('Type "%s" to start the live run: ' % PHRASE).strip()
-            if typed != PHRASE:
-                raise Stop("not confirmed (typed %r): nothing moved; the bed stays hot, the resume file stays on the printer" % typed)
+            if self.confirm_console:
+                self.wait_for_confirm()
+            else:
+                typed = self.ask('Type "%s" to start the live run: ' % PHRASE).strip()
+                if typed != PHRASE:
+                    raise Stop("not confirmed (typed %r): nothing moved; the bed stays hot, the resume file stays on the printer" % typed)
             rc = self.run_runner(False)
             self.outcome = "STARTED: the print is running from the resume line" if rc == 0 else "FAILED during the live run (see run-live.log)"
             return 0 if rc == 0 else 1
@@ -514,6 +551,9 @@ def main(argv=None) -> int:
     ap.add_argument("--wait-request", action="store_true",
                     help="after Klippy is ready, wait for a RESCUE_REQUEST press in Mainsail before building and running")
     ap.add_argument("--request-timeout", type=float, default=1800.0, help="seconds to wait for that press (default 30 min)")
+    ap.add_argument("--confirm-console", action="store_true",
+                    help="ask for the phrase in the Mainsail console (RESCUE_CONFIRM ...) instead of on the terminal")
+    ap.add_argument("--confirm-timeout", type=float, default=900.0, help="seconds to wait for that phrase (default 15 min)")
     ap.add_argument("--dry-run-only", action="store_true", help="stop after the dry run (still captures, restarts Klippy if needed, heats the bed and uploads)")
     a = ap.parse_args(argv)
     if a.margin < 10:
@@ -533,7 +573,8 @@ def main(argv=None) -> int:
     r = Rescue(rr.http_api(a.host), http_get_bytes(a.host), http_upload(a.host), ssh_runner(a.ssh), out, profile,
                margin=a.margin, rate_bps=a.rate_bps, exit_pos=a.exit_pos, original=a.original, probe_spot=spot,
                dry_run_only=a.dry_run_only, release_heat=a.release_heat, release_lift=a.release_lift,
-               release_dwell=a.release_dwell, wait_request=a.wait_request, request_timeout=a.request_timeout)
+               release_dwell=a.release_dwell, wait_request=a.wait_request, request_timeout=a.request_timeout,
+               confirm_console=a.confirm_console, confirm_timeout=a.confirm_timeout)
     return r.go()
 
 

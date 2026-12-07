@@ -143,6 +143,11 @@ the runner's own guard accepts with the margin); wait for the bed; ask whether t
 bed that went cold (see "Cold bed" below); run `rescue_run.py --dry-run`; then ask for the phrase `I AM AT THE PRINTER` and run it live.
 With `--wait-request` it captures the evidence and brings Klippy back to ready first, then waits (30 min by default) for the
 `RESCUE_REQUEST` button in Mainsail and only then builds and runs: the press is the trigger, and the typed phrase is still the gate.
+With `--confirm-console` the gate is typed in the **Mainsail console** instead of the terminal:
+`RESCUE_CONFIRM PHRASE="I AM AT THE PRINTER"`. The double quotes are not optional: Klipper parses every non-traditional macro as
+`KEY=VALUE` pairs and rejects a bare phrase with `Malformed command` before the macro runs. The macro records a confirmation only when
+the `PHRASE` value matches (case-insensitive, surrounding spaces ignored); a wrong phrase, a bare `RESCUE_CONFIRM` or a tap on a
+button records nothing. Validated on the Ender 3 V3 SE on 2026-12-07 through the same Moonraker endpoint Mainsail uses.
 Everything goes to a run directory (`~/print-rescue-runs/<date-time>`), including `ticket.md`, ready to paste into an issue: review it
 before posting, because the repository is public and the evidence is not.
 
