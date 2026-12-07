@@ -196,7 +196,7 @@ All services are defined in `docker-compose.yaml` and managed via Docker Compose
 ├── Dockerfile-klipper-connect # Dockerfile for the Prusa Connect bridge container
 ├── Dockerfile-mmu-fallback    # Dockerfile for the optional virtual Pico MMU sidecar
 ├── mmu-fallback/              # Virtual Pico MMU sidecar (mmu_link.py, run_virtual.sh and unit tests)
-├── print-rescue/              # Read-only print rescue planner (phase 1) and its unit tests; see docs/print-rescue.md; also the one-pass runner, the one-command wrapper (rescue_now.py, see docs/print-rescue-runbook.md), the worker (rescue_worker.py) and the opt-in request-only macro (printer-macro/), see docs/print-rescue-worker.md
+├── print-rescue/              # Read-only print rescue planner (phase 1) and its unit tests; see docs/print-rescue.md; also the one-pass runner, the one-command wrapper (rescue_now.py, see docs/print-rescue-runbook.md), the worker (rescue_worker.py) and the request-only macro (config/macros/rescue_request.cfg), see docs/print-rescue-worker.md
 ├── scripts/                   # rpi-metrics.sh (Pi health metrics for node-exporter), install-rpi-cron.sh, klipper-wait-mmu.sh (klipper start wait for the MMU links) and unit tests; see docs/rpi-metrics.md and docs/virtual-mmu.md
 ├── textfile/                  # node-exporter textfile collector output (git-ignored except .gitkeep)
 ├── serial-links/              # Stable serial path for the Pico MMU (default: symlink to the real device)

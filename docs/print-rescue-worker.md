@@ -13,7 +13,7 @@ Mainsail button RESCUE_REQUEST  ->  counter+stamp bump in Klipper  ->  worker po
       worker: prints a rescue_run.py --dry-run command. It does not run it.
 ```
 
-* `print-rescue/printer-macro/rescue_request.cfg`: the macro. It does no motion, heating, restart, file or shell access, and records a
+* `config/macros/rescue_request.cfg`: the macro (installed 2026-12-07; `printer.cfg` picks it up with `macros/*.cfg`). It does no motion, heating, restart, file or shell access, and records a
   request only while `print_stats` is `standby` (a running, paused, errored, cancelled or complete job is refused). It is **opt-in**: it is not under `config/macros/` (which `printer.cfg` includes by glob), so nothing changes until the
   owner copies it to the printer, includes it and restarts Klippy.
 * `print-rescue/rescue_worker.py`: `run` (log keeper + poller + prepare) and `confirm`. Standard library only.
@@ -68,7 +68,13 @@ and a hash of the job and resume files.
   restart policy). A daily restart is safe: state and logs are on disk.
 * The job directories and the log store contain host data (G-code, logs). They are created mode 700/600 and must stay out of git.
 
-## Use (on the worker, after the owner has installed the macro)
+## Use (one command, without the worker)
+
+Since 2026-12-07 the macro is the trigger for the one-command path: run `rescue_now.py --wait-request` (see
+[print-rescue-runbook.md](print-rescue-runbook.md)); it captures the evidence, brings Klippy back to ready, waits for the button,
+builds the job, shows a dry run and asks for the typed phrase. The worker below is the older, two-step path (prepare, then confirm).
+
+## Use (on the worker)
 
 ```bash
 python3 print-rescue/rescue_worker.py run --host <host> --work-dir <private dir> --rate-bps <bytes/s> [--key-file <600 file>]
@@ -79,7 +85,7 @@ python3 print-rescue/rescue_worker.py confirm --host <host> --job-dir <private d
 
 ## Installing the macro (an owner decision; NOT done by this PR)
 
-1. Copy `print-rescue/printer-macro/rescue_request.cfg` next to `printer.cfg` on the printer (for example `macros/rescue_request.cfg`).
+1. The macro is part of `config/macros/`, so a `git pull` + `RESTART` installs it; nothing to copy by hand.
 2. Add `[include macros/rescue_request.cfg]` to `printer.cfg` and restart Klippy.
 3. Check read-only: `RESCUE_REQUEST` appears in the console list, and `print_stats.state` reads `standby` when idle (see the unverified item above).
 Pressing it prints one line and bumps the counter; nothing moves.

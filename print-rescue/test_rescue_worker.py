@@ -15,7 +15,7 @@ import rescue_worker as rw
 from test_rescue_job import synth_gcode
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-MACRO_CFG = os.path.join(HERE, "printer-macro", "rescue_request.cfg")
+MACRO_CFG = os.path.join(HERE, "..", "config", "macros", "rescue_request.cfg")
 PROFILE = os.path.join(HERE, "profiles", "creality-ender3-v3-se.json")
 MACRO_PATH = "/printer/objects/query?gcode_macro%20RESCUE_REQUEST&print_stats"
 
@@ -108,14 +108,14 @@ class TestMacro(unittest.TestCase):
         self.assertIn('printer.print_stats.state != "standby"', self.body)
         self.assertNotIn('== "printing"', self.body)
 
-    def test_macro_is_not_enabled_by_default(self):
-        # printer.cfg includes macros/*.cfg; the opt-in file must not live there and must not be picked up by that glob
+    def test_macro_is_installed_through_the_macros_glob(self):
+        # Installed 2026-12-07 (owner decision): printer.cfg includes macros/*.cfg, so the file under config/macros is live.
+        # It is the trigger for `rescue_now.py --wait-request`; the safety property is that it only records a request.
         with open(os.path.join(HERE, "..", "config", "printer.cfg")) as f:
             includes = [l.strip() for l in f if l.startswith("[include")]
         self.assertIn("[include macros/*.cfg]", includes)
-        self.assertFalse(os.path.exists(os.path.join(HERE, "..", "config", "macros", "rescue_request.cfg")))
-        self.assertFalse(any("rescue" in i or "printer-macro" in i for i in includes))
-        self.assertNotIn(os.sep + "macros" + os.sep, MACRO_CFG)
+        self.assertTrue(os.path.exists(MACRO_CFG))
+        self.assertTrue(MACRO_CFG.endswith(os.path.join("config", "macros", "rescue_request.cfg")))
 
 
 def _resolver(*addrs):

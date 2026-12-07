@@ -1,11 +1,14 @@
 # Print rescue runbook: resume a stopped print in one pass, without AI
 
-> **Hold: do not run `rescue_run.py` against a printer until the open review findings in
-> [print-rescue-handoff-2026-11-08.md](print-rescue-handoff-2026-11-08.md) are closed.** As of 2026-11-28 findings 4 (the second job
-> builder skips the planner's refusals) and 1 (a safety review of `rescue_run.py`) are still open; 2 (the "no trigger" repeat), 3 and 5 are
-> changed or fixed, and 2 is untested on hardware. The procedure below describes what was validated live, not a gate that has been cleared.
+> **Owner decision 2026-12-07: use it, one command.** `rescue_now.py` (below) runs the whole procedure after a stop. The head box is
+> still owner-stated, so it runs with `--allow-unverified` and **25 mm** on every side (the largest margin that still leaves a probe spot
+> on this bed for a part the size of the 2026-11-08 vase; 30 mm leaves none). Validated live on 2026-12-07: a 50-layer calibration cube
+> stopped with `M112` 35 % in, rescued through the power cycle, the probe spot and a full resume (see "Live test 2026-12-07" below).
+> Still open before it can be called finished: handoff findings 1 (a safety review of `rescue_run.py`) and 4 (the second job builder),
+> which `rescue_now.py` does not use; the head dimensions measured with calipers; and the CR Touch alarm path, which the 2026-12-07 test
+> did not hit.
 
-Status: **prototype, validated live twice** (2026-11-08, same part, two different stops). It moves the machine. Read
+Status: **prototype, validated live three times** (2026-11-08 twice by hand, 2026-12-07 end-to-end by a script). It moves the machine. Read
 [print-rescue.md](print-rescue.md) for the design, the refusal catalogue (R01-R22) and the known issues; this file is the
 procedure with every number and where it came from. Placeholders: `<host>` is the Moonraker host, `<alias>` an ssh alias,
 `<dir>` a scratch directory outside the repo (captures contain host data and must not be committed).
@@ -126,6 +129,41 @@ curl -X POST http://<host>/server/files/upload -F file=@<dir>/job/resume_<name>.
 
 ## 4. Run the rescue (finger on the emergency stop)
 
+### One command: `rescue_now.py`
+
+```bash
+python3 print-rescue/rescue_now.py --host <host> --ssh <alias> [--wait-request] [--dry-run-only] [--margin 25]
+```
+
+It does steps 1-3 of this runbook in order and stops at the first failure: capture the evidence (Klippy, Moonraker and kernel logs over
+ssh) and pause the job queue only if something is queued; tie the stop to the last history job and download the G-code that printed (size
+and mtime must match the history); build `job.json` + the resume file; bring Klippy back to `ready`, **asking before every power cycle or
+restart**; hold the bed hot (`SET_IDLE_TIMEOUT`, `M140`); upload the resume file without starting it; pick a probe spot (the first candidate
+the runner's own guard accepts with the margin); wait for the bed; ask whether the part is still attached when it has been sitting on a
+bed that went cold (see "Cold bed" below); run `rescue_run.py --dry-run`; then ask for the phrase `I AM AT THE PRINTER` and run it live.
+With `--wait-request` it captures the evidence and brings Klippy back to ready first, then waits (30 min by default) for the
+`RESCUE_REQUEST` button in Mainsail and only then builds and runs: the press is the trigger, and the typed phrase is still the gate.
+Everything goes to a run directory (`~/print-rescue-runs/<date-time>`), including `ticket.md`, ready to paste into an issue: review it
+before posting, because the repository is public and the evidence is not.
+
+Exit codes: 0 the print was started (or the dry run passed with `--dry-run-only`), 2 stopped or refused before or instead of the live run,
+130 interrupted. `--rate-bps` overrides the file rate (the default is this job's average from the history, which is good enough for the
+overlap: the live test took 351 B/s and resumed on the expected bead). It needs `python3` and ssh access to the printer host; nothing else.
+
+### Cold bed (why the order matters)
+
+A part sticks to a hot bed. A rescue after a long stop finds it cold, and a cold bed plus a nozzle that has been sitting on the part is the
+combination that detaches it (the 2026-11-07 vase). `rescue_now.py` keeps the order: no motion until the bed is back at the file's
+temperature, and a question to the person if the stop is older than 15 min and the bed was under 40 C at capture.
+
+### Release lift (first motion after the stop)
+
+The nozzle may be stuck to the part. Before the full lift the runner warms the nozzle to **150 C**, waits 8 s, lifts **1 mm at 1 mm/s**
+in relative mode, then switches the nozzle off again (`--release-heat 0` disables it). The nozzle is cold for the homing, the probe stroke
+and the travel; only the slow first millimetre happens warm. Validated live on 2026-12-07: the cube stayed on the bed.
+
+### Low level: `rescue_run.py`
+
 ```bash
 python3 print-rescue/rescue_run.py --host <host> \
   --profile print-rescue/profiles/creality-ender3-v3-se.json \
@@ -155,6 +193,9 @@ Do a `--dry-run` first: it reads the printer and prints every command without se
    about 30 mm before the run; Z is never read back, so a higher head can be driven into the top of the axis.
    **Untested on hardware:** see "Power-cycle lift" below; do not use it live before the owner's physical test.
    (2026-11-08: the first stroke of 123 mm had no trigger, the second triggered 5.14 mm later: the head had been lifted about 11 mm by hand.)
+   **Release lift (2026-12-07):** after declaring the lower bound and before the lift, the runner warms the nozzle to 150 C, waits 8 s and
+   lifts 1 mm at 1 mm/s, then switches it off (see "Release lift"). A part stuck to the nozzle comes away with that millimetre instead of
+   with the first 10 mm step.
 5. **Heat and purge at the probe spot** (bare bed, 10 mm up): `M104`, wait, 12 s soak, `M83`, extrude 10 mm, retract 2.5 mm.
 6. Lift to Z 100 (the hot dwell clock starts at the next line), load the bed mesh (profile `bed_mesh_profile`), travel to the park point at
    Z 100: the guard allows it only because the lowest point of the head (Z 100) is above the part top plus 5 mm.
@@ -188,6 +229,23 @@ lines in the kernel stream are counted in `events.txt` without stopping.
   2026-11-07); the join quality of the one-pass run was not inspected when this was written, and the gantry tilt between the probe spot and
   the part is not measured.
 * Remove the purge blob left at the probe spot.
+
+## Live test 2026-12-07 (end-to-end, `rescue_now.py`)
+
+Owner asked for a real test on an empty printer with a camera on it. What was done, in order, on the Ender 3 V3 SE:
+
+1. Printed `Cube_PLA_9m33s.gcode` (X/Y 96.4-123.6, 50 layers) and stopped it at 35 %, Z 5.39, with `POST /printer/emergency_stop`
+   (`M112`): Klippy `shutdown`, Moonraker history `klippy_shutdown`, and the Klippy log held the exit line (`position 121827`).
+2. `rescue_now.py` captured the evidence, built the job (rate 351 B/s from the history, resume line 4148, layer Z 5.4, part box as above),
+   powered the printer off through Moonraker's power device and back on (70 s to `ready`), heated the bed, uploaded the resume file,
+   found probe spot X134 Y215 with the 25 mm box, passed the dry run and ran live.
+3. Result: `STARTED` 2 min after the phrase, nozzle hot over the part 24 s (limit 30 s), the cube printed to the end from the resumed
+   line. The 1 mm release lift did not pull the part off; the camera showed it still on the bed afterwards.
+
+Two real defects came out of it and are fixed: `ssh` inherited stdin and consumed the answers typed for the script (a pipe or a cron would
+have lost them: it now runs with `stdin=DEVNULL`), and after a power cycle `wait_ready` accepted the transient `shutdown` of the booting
+Klippy and asked for a second power cycle (it now waits through it for up to 300 s). The cold-bed question and the release lift came out of
+the same session (the owner's point that a part on a cold bed may already be detached).
 
 ## CR Touch (read before touching the probe)
 

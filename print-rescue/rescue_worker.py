@@ -4,7 +4,7 @@
     python3 print-rescue/rescue_worker.py confirm --host <moonraker-host> --job-dir <dir>/jobs/<job> [--probe-spot 134,215]
 
 `run` loops: it keeps snapshots of the Klippy and Moonraker logs (so the evidence of a stop survives a log rotation and the daily
-restart of this host), and polls the RESCUE_REQUEST macro (print-rescue/printer-macro/rescue_request.cfg). On a new request it builds the
+restart of this host), and polls the RESCUE_REQUEST macro (config/macros/rescue_request.cfg). On a new request it builds the
 job and the resume file with rescue_job.py into a private job directory, copies the evidence next to them, writes PENDING.json and
 stops. `confirm` asks a person to type an exact phrase that names the prepared job; it then prints the rescue_run.py command for
 the person to run. THIS MODULE NEVER STARTS THE RUNNER and has no code path that moves, heats, uploads or starts anything:

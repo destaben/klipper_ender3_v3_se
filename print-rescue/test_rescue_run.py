@@ -222,6 +222,27 @@ class TestRun(unittest.TestCase):
             r.abort_hot("x")
         self.assertFalse(f.rel)
 
+    def test_a_slow_release_lift_precedes_the_full_lift_with_a_hot_nozzle(self):
+        f = FakeMoonraker(probe_script=["ok"])
+        r, out = make(f)
+        self.assertEqual(r.run(), 0, out)
+        c = f.cmds
+        i_kin = c.index("SET_KINEMATIC_POSITION Z=81.6 SET_HOMED=z")
+        i_rel = c.index("G1 Z1.0 F60")
+        i_lift = c.index("G1 Z10.00 F600")
+        self.assertLess(i_kin, c.index("M104 S150"))
+        self.assertLess(c.index("M104 S150"), i_rel)
+        self.assertLess(i_rel, c.index("G1 Z10.00 F600"))
+        self.assertLess(i_lift, c.index("G28 X"))
+        # the nozzle is off again before it travels, so the probe stroke is cold
+        self.assertIn("M104 S0", c[:c.index("PROBE PROBE_SPEED=5")])
+
+    def test_release_can_be_disabled(self):
+        f = FakeMoonraker(probe_script=["ok"])
+        r, out = make(f, release_heat=0)
+        self.assertEqual(r.run(), 0, out)
+        self.assertNotIn("M104 S150", f.cmds)
+
     def test_full_sequence_order_and_height_of_every_xy_move(self):
         f = FakeMoonraker(probe_script=["ok"])
         r, out = make(f)

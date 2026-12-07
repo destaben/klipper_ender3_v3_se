@@ -62,7 +62,8 @@ class Runner:
     def __init__(self, api: Callable, profile: dict, job: dict, probe_spot: Tuple[float, float], *, margin: float = 10.0,
                  v_clear: float = 5.0, allow_unverified: bool = False, dry_run: bool = False,
                  sleep: Callable = time.sleep, log: Callable = print, z_lower_bound: Optional[float] = None,
-                 purge_mm: float = 10.0, lift_z: float = 120.0, travel_z: float = 100.0):
+                 purge_mm: float = 10.0, lift_z: float = 120.0, travel_z: float = 100.0,
+                 release_heat: float = 150.0, release_lift: float = 1.0, release_dwell: float = 8.0):
         self.api, self.job, self.dry = api, job, dry_run
         self.sleep, self.say = sleep, log
         self.margin, self.v_clear = margin, v_clear
@@ -70,6 +71,7 @@ class Runner:
         self.probe_spot = probe_spot
         self.profile = profile
         self.purge_mm, self.lift_z, self.travel_z = purge_mm, lift_z, travel_z
+        self.release_heat, self.release_lift, self.release_dwell = release_heat, release_lift, release_dwell
         tier = next(t for t in profile["head_footprint"]["tiers"] if "head" in t["name"])
         v = mp.val(tier)
         self.head = {"left": -v["x_min"], "right": v["x_max"], "front": -v["y_min"], "back": v["y_max"], "low": v.get("z_from", 0.0)}
@@ -262,6 +264,23 @@ class Runner:
             raise
         self.gcode("SET_KINEMATIC_POSITION Z=%s SET_HOMED=z" % self.z_off)
 
+    def release_nozzle(self):
+        """The nozzle has been sitting on the part with the bed cooling: warm it, then lift a fraction of a millimetre very
+        slowly (owner, 2026-12-07: the part may be stuck to the nozzle and a full 10 mm lift would pull it). The nozzle is
+        switched off again before it travels, so the homing and the probe stroke still happen with a cold nozzle."""
+        self.log("RELEASE: nozzle to %d C, %s s, then a %s mm lift at 1 mm/s (the part may be stuck to it)" %
+                 (self.release_heat, self.release_dwell, self.release_lift))
+        self.gcode("M104 S%d" % self.release_heat)
+        self.wait_temp(self.release_heat, tol=5, tmax=180)
+        if not self.dry:
+            self.sleep(self.release_dwell)
+        self.gcode("G91")
+        try:
+            self.gcode("G1 Z%s F60" % self.release_lift)
+        finally:
+            self.gcode("G90")
+        self.gcode("M104 S0")
+
     def _heater_off(self):
         # M104 S0 goes first in the cleanup. An interrupt that lands during its request must not skip it, so the request is
         # sent again (M104 is idempotent); a third interrupt is let through.
@@ -304,6 +323,8 @@ class Runner:
             self.gcode("M140 S%d" % bed)
             self.log("Z REFERENCE (declared %s is a LOWER bound: the head may have been lifted by hand)" % self.lb)
             self.gcode("SET_KINEMATIC_POSITION Z=%s SET_HOMED=z" % self.lb)
+            if self.release_heat > 0:
+                self.release_nozzle()
             self.lift_to(self.lift_z, cur=self.lb)
             self.gcode("G28 X")
             self.gcode("G28 Y")
@@ -360,6 +381,7 @@ def main(argv=None) -> int:
     ap.add_argument("--margin", type=float, default=10.0, help="mm added on every side of the head box when profile fields are unverified")
     ap.add_argument("--allow-unverified", action="store_true", help="move although safety-critical profile fields are not measured (owner decision, logged)")
     ap.add_argument("--z-lower-bound", type=float, help="declared Z lower bound (default: the layer Z of the job)")
+    ap.add_argument("--release-heat", type=float, default=150.0, help="nozzle C for the slow release lift before the run (0 disables it)")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
     try:
@@ -370,7 +392,7 @@ def main(argv=None) -> int:
         print("REFUSED:", e, file=sys.stderr)
         return 2
     r = Runner(http_api(a.host), profile, job, (x, y), margin=a.margin, allow_unverified=a.allow_unverified,
-               dry_run=a.dry_run, z_lower_bound=a.z_lower_bound)
+               dry_run=a.dry_run, z_lower_bound=a.z_lower_bound, release_heat=a.release_heat)
     signal.signal(signal.SIGTERM, on_sigterm)
     try:
         return r.run()   # a run that began has already cooled and lifted when an interrupt comes out of it
