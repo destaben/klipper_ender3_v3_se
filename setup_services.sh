@@ -9,7 +9,7 @@ if ! command -v docker &> /dev/null; then
     # aborts on an HTTP error, but a connection cut mid-transfer can still
     # leave a short, truncated-but-valid-looking file; the real install
     # script is tens of KB, so a short file is a reliable truncation signal.
-    if [ "$(wc -c < get-docker.sh)" -lt 2000 ] || ! head -n 1 get-docker.sh | grep -q '^#!/'; then
+    if [ "$(wc -c < get-docker.sh)" -lt 2000 ] || ! grep -q '^#!/' <<< "$(head -n 1 get-docker.sh)"; then
         echo "ERROR: downloaded Docker install script looks invalid or truncated. Aborting." >&2
         rm -f get-docker.sh
         exit 1
@@ -86,7 +86,7 @@ if [ -n "$CMDLINE" ]; then
 fi
 echo "Starting Docker containers..."
 # Add user to docker group if missing (requires sudo)
-if ! id -nG "${SUDO_USER:-$USER}" | grep -qw docker; then
+if ! grep -qw docker <<< "$(id -nG "${SUDO_USER:-$USER}")"; then
     echo "Adding '${SUDO_USER:-$USER}' to the docker group..."
     sudo usermod -aG docker "${SUDO_USER:-$USER}"
 fi

@@ -77,7 +77,15 @@ OLD_TIERS = [
 ]
 
 
-def measured_profile(owner_footprint=False, live_z_offset=3.035, **changes):
+def repo_z_offset():
+    """The bltouch z_offset in the repo's config/printer.cfg. The end-to-end
+    tests pass that file as the live config, so the fixture's measured copy
+    must carry the same value or R13 fires on every run."""
+    cfg = prof.parse_printer_cfg(prof.read_text(REPO_PRINTER_CFG))
+    return float(cfg["bltouch"]["z_offset"])
+
+
+def measured_profile(owner_footprint=False, live_z_offset=None, **changes):
     """The real profile with every safety leaf marked measured, plus a wide
     probe area and one measured rear probe spot. For tests only. The head
     footprint is the old placeholder set unless owner_footprint is True."""
@@ -89,9 +97,12 @@ def measured_profile(owner_footprint=False, live_z_offset=3.035, **changes):
             leaf["source"] = "measured"
             leaf["measured_on"] = "2026-11-07"
             leaf["method"] = "test fixture"
-    # The live z_offset of the test printer.cfg (3.035 for incident 1, 2.96 for
-    # incident 3): a measured value that differs from the live one stops
-    # counting as measured (apply_live_config).
+    # A measured value that differs from the live printer.cfg stops counting
+    # as measured (apply_live_config). Default to the value in the repo's
+    # config/printer.cfg, which run_full passes as the live config, so a
+    # recalibration that changes printer.cfg does not fail every plan test.
+    if live_z_offset is None:
+        live_z_offset = repo_z_offset()
     p["config_fingerprint"]["bltouch"]["z_offset"]["value"] = live_z_offset
     p["envelope"]["probe_area"]["value"] = {"x_min": 0, "x_max": 230,
                                             "y_min": 0, "y_max": 230}
