@@ -29,3 +29,5 @@ __pycache__/
 # node-exporter textfile collector output (scripts/rpi-metrics.sh)
 textfile/*
 !textfile/.gitkeep
+
+.DS_Store
