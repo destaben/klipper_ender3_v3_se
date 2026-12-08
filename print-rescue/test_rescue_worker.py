@@ -112,6 +112,12 @@ class TestMacro(unittest.TestCase):
         self.assertIn("SET_GCODE_VARIABLE MACRO=RESCUE_CONFIRM", self.body)
         self.assertIn("RESCUE_CONFIRM recorded", self.body)
 
+    def test_the_macro_uses_klippers_single_brace_expressions(self):
+        # Klipper's gcode_macro environment is jinja2.Environment('{%', '%}', '{', '}'): an expression is {expr}. A double
+        # brace parses as a dict literal and refuses to load ("expected token ':', got '}'"), which is a boot failure.
+        self.assertNotIn("{{", self.body)
+        self.assertNotIn("}}", self.body)
+
     def test_both_macros_only_refuse_a_running_print(self):
         # A G-code error stops the print but leaves Klippy ready: "error" must be accepted, or the button is a no-op exactly
         # when it is needed. Only a live print (printing/paused) is refused.
