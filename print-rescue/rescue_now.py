@@ -68,6 +68,9 @@ PROBE_X = (134, 110, 160, 90, 180, 70, 50)
 PROBE_Y = (215, 225, 205, 195, 185, 30, 20, 40)
 MAX_RECOVERY_ATTEMPTS = 3
 EXIT_TS_RE = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)")
+LOG_TS_RE = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)")
+LOG_TAILS = (100000, 30000, 10000, 3000, 1000, 300)
+LOG_FRESH_S = 120
 
 
 def _print(*a):
@@ -256,6 +259,34 @@ class Rescue:
         except (ValueError, Stop):
             return None
 
+    def _log_since(self, since: int) -> str:
+        """The Klippy log from `since` up to now. A power cut leaves NUL bytes in Docker's json log, and `docker logs`
+        silently stops reading there, so a read is only trusted when its last line is recent (Klippy logs every second).
+        Otherwise read from the end with --tail, which starts after the damage."""
+        try:
+            now = float(self.ssh("date +%s").strip())
+        except ValueError:
+            raise Stop("cannot read the printer's clock: pass --exit-pos (see the runbook, step 3)")
+
+        def stamp(line: str) -> Optional[float]:
+            m = LOG_TS_RE.match(line)
+            if not m:
+                return None
+            t = datetime.datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S")
+            return t.replace(tzinfo=datetime.timezone.utc).timestamp()
+
+        for window in ["--since %d" % since] + ["--tail %d" % n for n in LOG_TAILS]:
+            text = self.ssh("docker logs -t %s klipper 2>&1" % window)
+            stamped = [(stamp(line), line) for line in text.splitlines()]
+            newest = next((t for t, _ in reversed(stamped) if t is not None), None)
+            if newest is not None and now - newest <= LOG_FRESH_S:
+                if window.startswith("--since"):
+                    return text
+                self.log("  docker logs --since stops early (damaged log, power cut?): read with %s" % window)
+                return "".join(line + "\n" for t, line in stamped if t is not None and t >= since)
+        raise Stop("cannot read the Klippy log up to now (is Klippy running?): an exit line read from it could be an old one. "
+                   "Pass --exit-pos <virtual_sdcard.file_position of the last poll> (see the runbook, step 3)")
+
     def _download(self, name: str, size: Optional[int], modified: Optional[float]) -> str:
         meta = self.get_json("/server/files/metadata?filename=" + urllib.parse.quote(name))
         if modified is not None and float(meta.get("modified", -1)) != float(modified):
@@ -299,7 +330,7 @@ class Rescue:
             if not start:
                 raise Stop("the history job has no start time: the exit line cannot be tied to it (pass --exit-pos)")
             # Only the log written since this job started: an exit line of an older job cannot be picked up.
-            text = self.ssh("docker logs -t --since %d klipper 2>&1" % int(start - 60))
+            text = self._log_since(int(start - 60))
             log = self.save("evidence/klippy-this-job.log", text)
             st = rj.parse_stop_state(text)
             self.stop_age_s = self._exit_age(text)
