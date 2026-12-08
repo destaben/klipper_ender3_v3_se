@@ -170,8 +170,8 @@ class Runner:
             self.gcode("G90")
 
     def wait_temp(self, target: float, tol: float = 1.5, tmax: float = 240):
-        t0 = time.time()
-        while time.time() - t0 < tmax:
+        # Iteration bound as well as a clock bound: with an injected no-op sleep (tests) the clock never advances.
+        for _ in range(int(tmax // 4) + 1):
             if self.dry:
                 return
             if self.query(["extruder"])["extruder"]["temperature"] >= target - tol:
@@ -201,8 +201,11 @@ class Runner:
         bed = self.job["temps"]["bed"]
         if s["heater_bed"]["temperature"] < bed - 5:
             raise RescueError("bed is %.1f C: heat it first (it keeps the part stuck)" % s["heater_bed"]["temperature"])
-        if self.api("GET", "/server/job_queue/status")["result"]["queued_jobs"]:
+        q = self.api("GET", "/server/job_queue/status")["result"]
+        if q.get("queued_jobs") and not q.get("is_paused"):
             raise RescueError("job queue is not empty")
+        if q.get("queued_jobs"):
+            self.log("  job queue paused with %d job(s): they stay queued" % len(q.get("queued_jobs") or []))
         self.check_probe_spot(*self.probe_spot)
         p = self.part
         px, py = self.job["resume"]["park_xy"]
@@ -267,11 +270,18 @@ class Runner:
     def release_nozzle(self):
         """The nozzle has been sitting on the part with the bed cooling: warm it, then lift a fraction of a millimetre very
         slowly (owner, 2026-12-07: the part may be stuck to the nozzle and a full 10 mm lift would pull it). The nozzle is
-        switched off again before it travels, so the homing and the probe stroke still happen with a cold nozzle."""
+        switched off again before it travels, and it is cooled at the bare-bed probe spot before the probe stroke.
+
+        This phase is deliberately EXEMPT from max_hot_dwell_over_part_s: the nozzle has to warm while it is touching the
+        part, and a 30 s clock would abort before the interface softens. It is bounded instead by a 60 s heat-up timeout and
+        the release dwell; the hot-dwell clock starts after the full lift, when the nozzle leaves the part."""
         self.log("RELEASE: nozzle to %d C, %s s, then a %s mm lift at 1 mm/s (the part may be stuck to it)" %
                  (self.release_heat, self.release_dwell, self.release_lift))
         self.gcode("M104 S%d" % self.release_heat)
-        self.wait_temp(self.release_heat, tol=5, tmax=180)
+        try:
+            self.wait_temp(self.release_heat, tol=5, tmax=60)
+        except RescueError as e:
+            self.log("  release heat: %s after 60 s; lifting at the current temperature" % e)
         if not self.dry:
             self.sleep(self.release_dwell)
         self.gcode("G91")
@@ -280,6 +290,23 @@ class Runner:
         finally:
             self.gcode("G90")
         self.gcode("M104 S0")
+
+    def cool_nozzle(self, target: float = 60.0, tmax: float = 300):
+        """Cool the nozzle at the bare-bed probe spot before the probe stroke. The bed stays at the job's temperature, so
+        the nozzle cannot go below it: cool towards max(60, bed + 5) and, if that is not reached in tmax, probe anyway
+        (the spot is bare bed; a warm nozzle there cannot touch the part)."""
+        bed = float(self.job["temps"]["bed"])
+        target = max(target, bed + 5.0)
+        self.log("COOL: nozzle towards %.0f C before the probe stroke (the bed is at %.0f C)" % (target, bed))
+        for _ in range(int(tmax // 10) + 1):   # clock AND iteration bound: an injected no-op sleep never advances the clock
+            if self.dry:
+                return
+            t = float(self.query(["extruder"])["extruder"]["temperature"])
+            if t <= target:
+                self.log("  nozzle %.0f C" % t)
+                return
+            self.sleep(10)
+        self.log("  nozzle still %.0f C after %d s: probing anyway (the spot is a bare bed)" % (t or -1, tmax))
 
     def _heater_off(self):
         # M104 S0 goes first in the cleanup. An interrupt that lands during its request must not skip it, so the request is
@@ -329,6 +356,7 @@ class Runner:
             self.gcode("G28 X")
             self.gcode("G28 Y")
             self.move_xy(*self.probe_spot, self.lift_z)
+            self.cool_nozzle()
             try:
                 self.probe_z()
             except RescueError as e:

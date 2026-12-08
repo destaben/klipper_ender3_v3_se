@@ -148,6 +148,7 @@ class Base(unittest.TestCase):
 
     def rescue(self, **kw):
         kw.setdefault("runner_cls", FakeRunner)
+        kw.setdefault("interactive", True)   # a terminal is attached unless a test says otherwise
         return rn.Rescue(self.p.api, self.p.get_bytes, self.p.upload, self.ssh, self.tmp.name, PROFILE,
                          ask=self.answer, say=self.say, now=lambda: self.clock[0],
                          sleep=lambda s: self.clock.__setitem__(0, self.clock[0] + s), **kw)
@@ -396,6 +397,41 @@ class TestProbeSpotWithTheRealGuard(Base):
         r.job = self.job({"x0": 5.0, "x1": 215.0, "y0": 5.0, "y1": 215.0, "top": 20.0})
         with self.assertRaises(rn.Stop):
             r.pick_probe_spot()
+
+
+class TestConsoleNoTerminal(Base):
+    """The trigger runs the agent from cron: stdin is not a terminal, so nothing may wait on it."""
+
+    def test_a_power_cycle_is_refused_and_explained_in_the_console(self):
+        self.answers = []   # any ask would raise EOFError
+        self.assertEqual(self.rescue(confirm_console=True, interactive=False).go(), 2)
+        self.assertEqual(self.p.power, [])
+        self.assertTrue(any("NO TERMINAL" in l for l in self.lines))
+        self.assertTrue(any("RESPOND" in s and "power-cycle" in s for s in self.p.scripts))
+
+    def test_an_unexpected_error_is_written_to_the_ticket(self):
+        r = self.rescue()
+        def boom():
+            raise ValueError("boom in the middle")
+        r.build = boom
+        self.assertEqual(r.go(), 1)
+        self.assertIn("ERROR", self.ticket())
+        self.assertIn("ValueError: boom in the middle", self.ticket())
+
+
+class TestLocalRunner(unittest.TestCase):
+    def test_the_local_runner_runs_the_command_here_and_returns_its_output(self):
+        self.assertEqual(rn.local_runner()("echo from-the-pi").strip(), "from-the-pi")
+
+    def test_a_failing_local_command_is_a_stop_with_its_exit_code(self):
+        with self.assertRaises(rn.Stop) as c:
+            rn.local_runner()("exit 3")
+        self.assertIn("exit 3", str(c.exception))
+
+
+class TestCli(unittest.TestCase):
+    def test_the_cli_needs_host_and_ssh_unless_it_runs_locally(self):
+        self.assertEqual(rn.main(["--host", "h"]), 2)
 
 
 if __name__ == "__main__":

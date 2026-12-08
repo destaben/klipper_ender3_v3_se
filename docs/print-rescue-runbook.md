@@ -148,6 +148,14 @@ With `--confirm-console` the gate is typed in the **Mainsail console** instead o
 `KEY=VALUE` pairs and rejects a bare phrase with `Malformed command` before the macro runs. The macro records a confirmation only when
 the `PHRASE` value matches (case-insensitive, surrounding spaces ignored); a wrong phrase, a bare `RESCUE_CONFIRM` or a tap on a
 button records nothing. Validated on the Ender 3 V3 SE on 2026-12-07 through the same Moonraker endpoint Mainsail uses.
+
+### No terminal at all: the cron trigger
+
+`rescue_trigger.py` runs from cron on the printer host (see [print-rescue-worker.md](print-rescue-worker.md)) and starts
+`rescue_now.py --local --confirm-console` when the button was pressed. `--local` reads the logs and the kernel journal on that
+host instead of over ssh. With stdin closed (cron) an interactive yes/no cannot be asked: the run stops and repeats the question in
+the Mainsail console, so nothing moves without the person. A full mains cut writes no exit line, so that case still ends asking for
+`--exit-pos` in the run ticket (one terminal command); every stop that keeps the Pi powered needs only the console.
 Everything goes to a run directory (`~/print-rescue-runs/<date-time>`), including `ticket.md`, ready to paste into an issue: review it
 before posting, because the repository is public and the evidence is not.
 
@@ -159,13 +167,19 @@ overlap: the live test took 351 B/s and resumed on the expected bead). It needs 
 
 A part sticks to a hot bed. A rescue after a long stop finds it cold, and a cold bed plus a nozzle that has been sitting on the part is the
 combination that detaches it (the 2026-11-07 vase). `rescue_now.py` keeps the order: no motion until the bed is back at the file's
-temperature, and a question to the person if the stop is older than 15 min and the bed was under 40 C at capture.
+temperature, and a question to the person if the stop is older than 15 min and the bed was under 40 C at capture. The stop age comes from
+the Klippy exit line, or from the history's `end_time` when a power cut wrote no line. In console mode there is nobody to answer: the
+question becomes a warning printed before the confirmation phrase ("if the part may have come off, do not type it"), and nothing moves
+until the phrase is typed.
 
 ### Release lift (first motion after the stop)
 
 The nozzle may be stuck to the part. Before the full lift the runner warms the nozzle to **150 C**, waits 8 s, lifts **1 mm at 1 mm/s**
-in relative mode, then switches the nozzle off again (`--release-heat 0` disables it). The nozzle is cold for the homing, the probe stroke
-and the travel; only the slow first millimetre happens warm. Validated live on 2026-12-07: the cube stayed on the bed.
+in relative mode, then switches the nozzle off again (`--release-heat 0` disables it). This phase is exempt from the 30 s hot-dwell rule
+by design (the interface has to soften while the nozzle touches the part), but it is bounded: the heat-up gives up after 60 s and the
+lift happens at whatever temperature was reached, and the dwell is 8 s. After the full lift the runner homes X/Y, moves to the bare-bed
+probe spot and waits there until the nozzle is down to max(60 C, bed + 5 C), or 5 min at most, before the probe stroke: the stroke is
+never made with a hot oozing nozzle. Validated live on 2026-12-07: the cube stayed on the bed.
 
 ### Low level: `rescue_run.py`
 

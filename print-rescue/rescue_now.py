@@ -1,6 +1,7 @@
 """print-rescue: ONE command for the whole rescue, for the person standing at the printer (owner decision, 2026-12-07).
 
     python3 print-rescue/rescue_now.py --host <moonraker-host> --ssh <ssh-alias> [--dry-run-only] [--margin 25]
+    python3 print-rescue/rescue_now.py --local --confirm-console ...        # on the printer host, started by rescue_trigger.py
 
 It chains the runbook (docs/print-rescue-runbook.md) and stops at the first step that fails:
 
@@ -16,6 +17,10 @@ It chains the runbook (docs/print-rescue-runbook.md) and stops at the first step
      the terminal phrase, or with --confirm-console the macro RESCUE_CONFIRM typed in the Mainsail console
   8. always write ticket.md in the run directory, ready to paste into an issue
 
+`--local` runs the evidence commands on this host (no ssh to itself) and defaults Moonraker to 127.0.0.1: that is how
+rescue_trigger.py starts it from cron, with stdin closed (interactive=False, so a yes/no question stops instead of hanging and
+the question is echoed in the Mainsail console).
+
 The head footprint is the owner-stated one from the profile (source `user`, not calipers). Running on it with a margin is the owner's
 decision; it is logged in the run and in ticket.md. Nothing here weakens a check of rescue_run.py: every motion still goes through
 its guard. Standard library only. The run directory holds host data (logs, G-code): keep it out of git.
@@ -30,6 +35,7 @@ import signal
 import subprocess
 import sys
 import time
+import traceback
 import urllib.parse
 import uuid
 from typing import Callable, List, Optional, Tuple
@@ -71,6 +77,20 @@ def ssh_runner(alias: str) -> Callable[[str], str]:
     return run
 
 
+def local_runner() -> Callable[[str], str]:
+    """The evidence commands, run on the printer host itself (the Pi), for the watcher that has no ssh to itself."""
+    def run(cmd: str) -> str:
+        try:
+            p = subprocess.run(["sh", "-c", cmd], capture_output=True, timeout=180, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            raise Stop("local command timed out: %s" % cmd.split()[0])
+        if p.returncode != 0:
+            raise Stop("local command failed (exit %d): %s" %
+                       (p.returncode, p.stderr.decode(errors="replace").strip()[:300]))
+        return p.stdout.decode("utf-8", "replace")
+    return run
+
+
 def http_upload(host: str) -> Callable[[str, bytes], dict]:
     def upload(name: str, data: bytes) -> dict:
         import urllib.request
@@ -99,7 +119,7 @@ class Rescue:
                  original: Optional[str] = None, probe_spot: Optional[Tuple[float, float]] = None, dry_run_only: bool = False,
                  release_heat: float = 150.0, release_lift: float = 1.0, release_dwell: float = 8.0,
                  wait_request: bool = False, request_timeout: float = 1800.0,
-                 confirm_console: bool = False, confirm_timeout: float = 900.0,
+                 confirm_console: bool = False, confirm_timeout: float = 900.0, interactive: bool = True,
                  ask: Callable = input, say: Callable = _print, sleep: Callable = time.sleep, now: Callable = time.time,
                  runner_cls=rr.Runner):
         self.api, self.get_bytes, self.upload, self.ssh = api, get_bytes, upload, ssh
@@ -110,6 +130,7 @@ class Rescue:
         self.release = dict(release_heat=release_heat, release_lift=release_lift, release_dwell=release_dwell)
         self.wait_request, self.request_timeout = wait_request, request_timeout
         self.confirm_console, self.confirm_timeout = confirm_console, confirm_timeout
+        self.interactive = interactive
         self.job: Optional[dict] = None
         self.history: Optional[dict] = None
         self.steps: List[str] = []
@@ -118,6 +139,7 @@ class Rescue:
         self.queue_paused = False
         self.bed_at_capture: Optional[float] = None
         self.stop_age_s: Optional[float] = None
+        self.part_warning: Optional[str] = None
 
     # -- small helpers ---------------------------------------------------------------------------------------------------
     def log(self, *a):
@@ -153,6 +175,10 @@ class Rescue:
             raise Stop("%s failed: %s" % (cmd, r["error"].get("message")))
 
     def confirm(self, question: str) -> bool:
+        if not self.interactive:   # no terminal (the cron trigger): a yes/no cannot be asked here
+            self.log("  NO TERMINAL: %s" % question)
+            self.announce("%s Nothing moves. Do it in Mainsail, then press RESCUE_REQUEST again." % question)
+            return False
         try:
             answer = self.ask("%s Type y to go on: " % question)
         except EOFError:   # no terminal (a pipe ran out, a cron): nobody confirmed, so nothing happens
@@ -160,13 +186,23 @@ class Rescue:
             return False
         return answer.strip().lower() in ("y", "yes", "s", "si", "sí")
 
+    def announce(self, msg: str):
+        """Best effort: also put the line in the Mainsail console when the run was started from console mode."""
+        if not self.confirm_console:
+            return
+        try:
+            script = "RESPOND MSG='print rescue: %s'" % msg.replace("'", " ").replace("\n", " ")
+            self.api("POST", "/printer/gcode/script", {"script": script}, 30)
+        except Exception:
+            pass   # a console message must never be the reason a rescue stops
+
     # -- 1. evidence -------------------------------------------------------------------------------------------------------
     def capture(self):
         self.step("1. Capture the evidence (nothing restarted yet)")
         for name, cmd in (("klippy.log", "docker logs klipper 2>&1"), ("moonraker.log", "docker logs moonraker 2>&1"),
                           ("kernel.log", "journalctl -k --no-pager")):
             try:
-                self.log("  saved", self.save("evidence/" + name, self.ssh(cmd)))
+                self.log("  saved", os.path.relpath(self.save("evidence/" + name, self.ssh(cmd)), self.dir))
             except Exception as e:   # keep going: the HTTP state below is still worth saving, the job step needs the Klippy log
                 self.log("  MISSING %s: %s" % (name, e))
         for name, path in (("info.json", "/printer/info"), ("queue.json", "/server/job_queue/status"),
@@ -231,8 +267,11 @@ class Rescue:
             raise Stop("unsafe file name in the history: %r" % name)
         if status not in ABNORMAL:
             raise Stop("the last job ended with status %r: not a stop that needs a rescue" % status)
-        md = h.get("metadata") or {}
-        printed = self._download(name, md.get("size"), md.get("modified"))
+        md = h.get("metadata")
+        if not isinstance(md, dict) or md.get("size") is None or md.get("modified") is None:
+            raise Stop("the history job has no size/mtime metadata: cannot prove that the G-code on the printer is the one that "
+                       "printed. Refusing: re-upload it or rescue by hand")
+        printed = self._download(name, md["size"], md["modified"])
         base = os.path.basename(name)
         if base.startswith("resume_"):
             if not self.original:
@@ -241,6 +280,10 @@ class Rescue:
         else:
             gcode, exit_file = printed, None
         start = float(h.get("start_time") or 0)
+        dur = float(h.get("print_duration") or 0)
+        end = h.get("end_time")
+        if end is None and start and dur:
+            end = start + dur
         if self.exit_pos is None:
             if not start:
                 raise Stop("the history job has no start time: the exit line cannot be tied to it (pass --exit-pos)")
@@ -254,9 +297,13 @@ class Rescue:
                            "Pass --exit-pos <virtual_sdcard.file_position of the last poll> (see the runbook, step 3)")
         else:
             log = None
+        if self.stop_age_s is None and end is not None:   # a power cut writes no exit line: use the history's end time
+            try:
+                self.stop_age_s = max(0.0, float(self.now()) - float(end))
+            except (TypeError, ValueError):
+                self.stop_age_s = None
         rate = self.rate_bps
         if not rate:
-            dur = float(h.get("print_duration") or 0)
             pos = self.exit_pos if self.exit_pos is not None else st["exit_pos"]
             if dur < 60:
                 raise Stop("the history has no usable print duration: pass --rate-bps")
@@ -267,10 +314,10 @@ class Rescue:
                                              time.strftime("%Y%m%d-%H%M", time.localtime(self.now())))
         try:
             job, resume = rj.build_job(gcode, log, exit_file, self.exit_pos, 3.0, rate, resume_name)
+            rj.write_outputs(os.path.join(self.dir, "job.json"), os.path.join(self.dir, resume_name),
+                             json.dumps(job, indent=2), "\n".join(resume))
         except (rj.JobError, OSError) as e:
             raise Stop("job builder refused: %s" % e)
-        rj.write_outputs(os.path.join(self.dir, "job.json"), os.path.join(self.dir, resume_name),
-                         json.dumps(job, indent=2), "\n".join(resume))
         self.job = job
         self.log("  stop line   : %s  (line %s)" % (job["stop"]["exit_line_text"], job["stop"]["exit_line_original"]))
         self.log("  resume line : %s  (line %s, layer Z %s)" % (job["resume"]["text"], job["resume"]["line_original"], job["resume"]["layer_z"]))
@@ -384,6 +431,9 @@ class Rescue:
                        "nothing moved")
         self.log('  In the Mainsail console type exactly: RESCUE_CONFIRM PHRASE="%s"' % PHRASE)
         self.log("  (waits %d min; a phrase typed before this line does not count: type it again)" % (self.confirm_timeout / 60))
+        if self.part_warning:
+            self.log("  " + self.part_warning)
+            self.announce("PART CHECK: " + self.part_warning)
         t0 = self.now()
         while self.now() - t0 < self.confirm_timeout:
             self.sleep(5)
@@ -462,6 +512,10 @@ class Rescue:
             return
         self.log("  The bed was %.1f C and the stop is %d min old: the part may have come off." %
                  (self.bed_at_capture, self.stop_age_s / 60))
+        if self.confirm_console:
+            self.part_warning = "Look at the part on the bed: if it may have come off, do NOT type the confirmation."
+            self.log("  " + self.part_warning)
+            return
         if not self.confirm("Look at the part on the bed: is it still stuck to the plate, in the same place?"):
             raise Stop("the part may have detached: nothing was moved. Check it by hand, then rerun if it is still attached")
 
@@ -503,6 +557,11 @@ class Rescue:
             self.outcome = "INTERRUPTED at '%s'" % (self.steps[-1] if self.steps else "start")
             self.log("\nINTERRUPTED")
             return 130
+        except Exception as e:   # no traceback left as the only record: the ticket must say what happened (cron has no terminal)
+            self.outcome = "ERROR at '%s': %s: %s" % (self.steps[-1] if self.steps else "start", type(e).__name__, e)
+            self.log("\nERROR:", type(e).__name__, e)
+            self.log(traceback.format_exc())
+            return 1
         finally:
             path = self.write_ticket()
             self.say("\nRun directory: %s\nTicket draft : %s (review it before posting: it is for a public repository)" % (self.dir, path))
@@ -536,8 +595,10 @@ class Rescue:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Rescue a stopped print in one command (finger on the emergency stop).")
-    ap.add_argument("--host", required=True, help="Moonraker host[:port]")
-    ap.add_argument("--ssh", required=True, help="ssh alias of the printer host (for docker logs and the kernel journal)")
+    ap.add_argument("--host", help="Moonraker host[:port] (default 127.0.0.1 with --local)")
+    ap.add_argument("--ssh", help="ssh alias of the printer host (for docker logs and the kernel journal); not needed with --local")
+    ap.add_argument("--local", action="store_true",
+                    help="run ON the printer host itself (the cron trigger): no ssh, logs and journal read locally")
     ap.add_argument("--profile", default=DEFAULT_PROFILE)
     ap.add_argument("--margin", type=float, default=DEFAULT_MARGIN, help="mm added on every side of the owner-stated head box (default 25)")
     ap.add_argument("--out-dir", help="run directory (default ~/print-rescue-runs/<date-time>)")
@@ -559,6 +620,11 @@ def main(argv=None) -> int:
     if a.margin < 10:
         print("REFUSED: --margin below 10 mm is not allowed on the owner-stated head box", file=sys.stderr)
         return 2
+    if a.local:
+        a.host = a.host or "127.0.0.1"
+    elif not (a.host and a.ssh):
+        print("REFUSED: --host and --ssh are required (or --local on the printer host)", file=sys.stderr)
+        return 2
     try:
         profile = mp.load_profile(a.profile)
         spot = tuple(float(v) for v in a.probe_spot.split(",")) if a.probe_spot else None
@@ -570,11 +636,12 @@ def main(argv=None) -> int:
     out = a.out_dir or os.path.join(os.path.expanduser("~"), "print-rescue-runs", time.strftime("%Y%m%d-%H%M%S"))
     os.makedirs(out, mode=0o700, exist_ok=True)
     signal.signal(signal.SIGTERM, rr.on_sigterm)
-    r = Rescue(rr.http_api(a.host), http_get_bytes(a.host), http_upload(a.host), ssh_runner(a.ssh), out, profile,
+    r = Rescue(rr.http_api(a.host), http_get_bytes(a.host), http_upload(a.host),
+               local_runner() if a.local else ssh_runner(a.ssh), out, profile,
                margin=a.margin, rate_bps=a.rate_bps, exit_pos=a.exit_pos, original=a.original, probe_spot=spot,
                dry_run_only=a.dry_run_only, release_heat=a.release_heat, release_lift=a.release_lift,
                release_dwell=a.release_dwell, wait_request=a.wait_request, request_timeout=a.request_timeout,
-               confirm_console=a.confirm_console, confirm_timeout=a.confirm_timeout)
+               confirm_console=a.confirm_console, confirm_timeout=a.confirm_timeout, interactive=sys.stdin.isatty())
     return r.go()
 
 

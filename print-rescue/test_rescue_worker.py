@@ -112,9 +112,12 @@ class TestMacro(unittest.TestCase):
         self.assertIn("SET_GCODE_VARIABLE MACRO=RESCUE_CONFIRM", self.body)
         self.assertIn("RESCUE_CONFIRM recorded", self.body)
 
-    def test_macro_accepts_a_request_only_when_standby(self):
-        self.assertIn('printer.print_stats.state != "standby"', self.body)
-        self.assertNotIn('== "printing"', self.body)
+    def test_both_macros_only_refuse_a_running_print(self):
+        # A G-code error stops the print but leaves Klippy ready: "error" must be accepted, or the button is a no-op exactly
+        # when it is needed. Only a live print (printing/paused) is refused.
+        self.assertEqual(self.body.count('printer.print_stats.state in ("printing", "paused")'), 2)
+        self.assertNotIn('state != "standby"', self.body)
+        self.assertNotIn('state == "standby"', self.body)
 
     def test_macro_is_installed_through_the_macros_glob(self):
         # Installed 2026-12-07 (owner decision): printer.cfg includes macros/*.cfg, so the file under config/macros is live.

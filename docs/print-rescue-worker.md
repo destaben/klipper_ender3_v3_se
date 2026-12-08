@@ -1,8 +1,17 @@
 # Print rescue: Mainsail button and worker (issue #115)
 
-Status: **implemented and tested with stubs only. Nothing is deployed, no printer was contacted, nothing was applied to the live
-printer.** It builds on the one-pass runner ([runbook](print-rescue-runbook.md), [design](print-rescue-p2-design.md)) and changes
-none of its safety rules.
+Status: **the macro is installed and live on the Ender 3 V3 SE (2026-12-07); the one-command path has done a full rescue live.**
+The worker below is the older, two-step path and is still stub-tested only. It builds on the one-pass runner
+([runbook](print-rescue-runbook.md), [design](print-rescue-p2-design.md)) and changes none of its safety rules.
+
+The macro-side flow, validated on the printer on 2026-12-07/08:
+
+```
+stop  ->  Firmware Restart in Mainsail  ->  press RESCUE_REQUEST
+      ->  rescue_trigger.py (cron on the Pi) starts rescue_now.py --local --confirm-console
+      ->  evidence, job, upload, probe spot, dry run  ->  stops
+      ->  person types RESCUE_CONFIRM PHRASE="I AM AT THE PRINTER" in the Mainsail console  ->  live run
+```
 
 ## What it is
 
@@ -13,9 +22,11 @@ Mainsail button RESCUE_REQUEST  ->  counter+stamp bump in Klipper  ->  worker po
       worker: prints a rescue_run.py --dry-run command. It does not run it.
 ```
 
-* `config/macros/rescue_request.cfg`: the macro (installed 2026-12-07; `printer.cfg` picks it up with `macros/*.cfg`). It does no motion, heating, restart, file or shell access, and records a
-  request only while `print_stats` is `standby` (a running, paused, errored, cancelled or complete job is refused). It is **opt-in**: it is not under `config/macros/` (which `printer.cfg` includes by glob), so nothing changes until the
-  owner copies it to the printer, includes it and restarts Klippy.
+* `config/macros/rescue_request.cfg`: the two macros (installed 2026-12-07; `printer.cfg` includes `macros/*.cfg`, so a `git pull`
+  + `FIRMWARE_RESTART` puts them in the console). They do no motion, heating, restart, file or shell access. `RESCUE_REQUEST`
+  records a request; `RESCUE_CONFIRM PHRASE="I AM AT THE PRINTER"` records a confirmation. Both refuse only while a print is
+  running (`print_stats` `printing` or `paused`): a G-code error stops the print but keeps Klippy `ready`, and that is exactly a
+  rescue moment, so `error` is accepted along with `standby` and `complete`.
 * `print-rescue/rescue_worker.py`: `run` (log keeper + poller + prepare) and `confirm`. Standard library only.
 
 ## Decisions (council quick, 2026-11-10) and why
@@ -61,7 +72,7 @@ and a hash of the job and resume files.
 * A failed prepare (including a transient Moonraker timeout) marks the request handled, so the person must press again. Chosen over automatic retry to
   avoid a hot loop against a printer that is in trouble; the cause is printed as `REFUSED`.
 * Each log snapshot is read into memory whole. Fine for the hourly-rotated logs (a few MB); not for a log grown to hundreds of MB.
-* **Checked on the real printer (2026-11-10, owner present by remote consent):** after the printer was powered on from `shutdown` (Moonraker power device, Klippy restarted by `restart_klipper_when_powered`), `print_stats.state` read `standby` with an empty job queue. That is a restart after power loss, not after an MCU-lost shutdown in the middle of a print followed by `FIRMWARE_RESTART`; the latter restarts the Klipper process the same way, but it has not been observed. If it ever stays `error`, the feature refuses in exactly the case it was built for and the gate must be revisited (an owner decision, since it weakens the check).
+* **Checked on the real printer (2026-11-10, owner present by remote consent):** after the printer was powered on from `shutdown` (Moonraker power device, Klippy restarted by `restart_klipper_when_powered`), `print_stats.state` read `standby` with an empty job queue. Whether a `FIRMWARE_RESTART` after a mid-print MCU loss leaves `standby` or `complete` was not observed; the macros no longer care (they only refuse `printing`/`paused`), but `rescue_worker.py`, the older path, still requires `standby` and refuses that case.
 * A Moonraker `/server/files/` read is limited to the `gcodes/` and `logs/` roots; paths with `..` or encoded dots and slashes are refused.
 * The worker does not upload the resume file (that is a POST); the person does it (runbook step 3).
 * Where the worker runs, and how it restarts, is the owner's choice: run `rescue_worker.py run` under any supervisor (systemd unit, container
@@ -76,6 +87,32 @@ builds the job, shows a dry run and asks for the typed phrase. With `--confirm-c
 same file, `RESCUE_CONFIRM PHRASE="I AM AT THE PRINTER"`, typed in the Mainsail console (the quotes are required). The worker below
 is the older, two-step path (prepare, then confirm).
 
+## The macro-only trigger (`rescue_trigger.py`, cron on the printer host)
+
+This is the path with no terminal on the Mac: the Pi polls, and the person only presses a button and types the phrase.
+
+```
+* * * * * /usr/bin/python3 /home/user/klipper_ender3_v3_se/print-rescue/rescue_trigger.py >> /home/user/.local/state/print-rescue/trigger.log 2>&1
+```
+
+`rescue_trigger.py` runs once per tick: it takes a lock, reads the `RESCUE_REQUEST` token and starts
+`rescue_now.py --local --confirm-console --margin 25` only when **all** of these hold:
+
+| Check | Why |
+|---|---|
+| the `RESCUE_REQUEST` macro exists and its token (seq@stamp) differs from the last handled one | one press, one run; a crash does not retry, pressing again does |
+| Klippy is `ready` | a macro cannot even run in `shutdown`; bring it back first |
+| `print_stats` is not `printing`/`paused` | never start a rescue on top of a live print |
+| the last history job ended abnormal (`error`, `klippy_shutdown`, `cancelled`, ...) | a press after a `completed` job does nothing |
+
+The handled token is written to `~/.local/state/print-rescue/trigger.json` **before** the agent starts, so a crash cannot make the
+next tick launch a second run for the same press. `--check` prints the decision and runs nothing; `--dry-run-only` passes that flag
+to the agent. Kernel-quiet: only a change of decision is logged, and `trigger.log` rotates at 1 MB.
+
+Limit: a full mains cut writes no "Exiting SD card print" line, so the agent cannot find the resume line and stops asking for
+`--exit-pos` (the ticket says so). That case still needs one terminal command; every stop that keeps the Pi powered works from
+the console alone.
+
 ## Use (on the worker)
 
 ```bash
@@ -85,12 +122,13 @@ python3 print-rescue/rescue_worker.py confirm --host <host> --job-dir <private d
 
 `--rate-bps` (or `--polls <poll.csv>`) is required: bytes are not seconds (runbook, step 3).
 
-## Installing the macro (an owner decision; NOT done by this PR)
+## Installing the macro (installed 2026-12-07)
 
-1. The macro is part of `config/macros/`, so a `git pull` + `RESTART` installs it; nothing to copy by hand.
-2. Add `[include macros/rescue_request.cfg]` to `printer.cfg` and restart Klippy.
-3. Check read-only: `RESCUE_REQUEST` appears in the console list, and `print_stats.state` reads `standby` when idle (see the unverified item above).
-Pressing it prints one line and bumps the counter; nothing moves.
+1. The macros are part of `config/macros/`, and `printer.cfg` already has `[include macros/*.cfg]`: `git pull` + `FIRMWARE_RESTART`
+   (or `RESTART`) is all it takes. Do **not** add a second `[include macros/rescue_request.cfg]`: Klipper aborts on the duplicate
+   `[gcode_macro ...]` section and never reaches `ready`.
+2. Check read-only: `RESCUE_REQUEST` and `RESCUE_CONFIRM` appear in the console list, and `print_stats.state` reads `standby` or
+   `complete` when idle. Pressing `RESCUE_REQUEST` prints one line and bumps the counter; nothing moves.
 
 ## Running and testing
 
