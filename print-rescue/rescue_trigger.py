@@ -97,17 +97,24 @@ class Trigger:
 
     # -- the decision ------------------------------------------------------------------------------------------------------
     def check(self, tok=None) -> str:
-        """One of: no-macro, nothing, not-ready, printing, no-failure, run."""
+        """One of: no-macro, nothing, not-ready, printing, print-state-unknown, no-failure, run."""
         tok = tok if tok is not None else self.token()
         if tok is None:
             return "no-macro"
+        if rn.token_seq(tok) < 1:
+            # Never pressed, or reset to 0@0.0 by a Klipper restart. The seq is bumped by the macro and only by it, so a
+            # counter at (or back to) zero is not a human action: without this a restart would fire the agent by itself.
+            return "nothing"
         if self.load().get("handled") == tok:
             return "nothing"
         info = self.get("/printer/info")
         if info.get("state") != "ready":
             return "not-ready"
         ps = self.get("/printer/objects/query?print_stats").get("status", {}).get("print_stats") or {}
-        if ps.get("state") in RUNNING:
+        if not ps.get("state"):
+            # A failed read is not "no print running": heating the bed under a live print is the one thing not to risk.
+            return "print-state-unknown"
+        if ps["state"] in RUNNING:
             return "printing"
         jobs = self.get("/server/history/list?limit=1").get("jobs") or []
         if not jobs or jobs[0].get("status") not in rn.ABNORMAL:
@@ -187,9 +194,13 @@ def main(argv=None, run=None) -> int:
         print("token %s, handled %s -> %s" % (tok, st.get("handled"), verdict))
         return 0
     if verdict != "run":
-        if st.get("last_verdict") != verdict:   # log a reason once, not every minute
-            t.save(dict(st, last_verdict=verdict))
+        changed = st.get("last_token") != tok
+        if st.get("last_verdict") != verdict or changed:   # log a reason once per change, not every minute
+            t.save(dict(st, last_verdict=verdict, last_token=tok))
             _say("%s: not starting a rescue" % verdict)
+            if changed and verdict == "no-failure":
+                # The macro said "the worker prepares a plan"; if the trigger will never run, say so where the person looks.
+                t.announce("no rescue: the last print did not stop abnormally (a Cancel is not a rescue). Nothing moves.")
         return 0
     return t.fire(tok)
 

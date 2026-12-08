@@ -51,6 +51,18 @@ PHRASE = "I AM AT THE PRINTER"
 MACRO_PATH = "/printer/objects/query?" + urllib.parse.quote("gcode_macro RESCUE_REQUEST")
 CONFIRM_PATH = "/printer/objects/query?" + urllib.parse.quote("gcode_macro RESCUE_CONFIRM")
 ABNORMAL = ("klippy_shutdown", "klippy_disconnect", "error", "interrupted", "server_exit")
+# A cancelled print (the owner pressed Cancel in Mainsail) is deliberately not in ABNORMAL: it is not a rescue moment.
+
+
+def token_seq(tok: Optional[str]) -> int:
+    """The press counter inside a "seq@stamp" token; -1 when it cannot be read.
+
+    Both macros start at seq 0 and a Klipper restart sets them back to 0. A counter that went *backwards* is a restart,
+    not a press, so the callers only ever treat a *larger* seq as a press."""
+    try:
+        return int(str(tok).split("@", 1)[0])
+    except (TypeError, ValueError):
+        return -1
 # Nozzle X/Y candidates for the probe stroke, rear row first (the spot used live was X134 Y215). The runner's guard decides.
 PROBE_X = (134, 110, 160, 90, 180, 70, 50)
 PROBE_Y = (215, 225, 205, 195, 185, 30, 20, 40)
@@ -139,7 +151,6 @@ class Rescue:
         self.queue_paused = False
         self.bed_at_capture: Optional[float] = None
         self.stop_age_s: Optional[float] = None
-        self.part_warning: Optional[str] = None
 
     # -- small helpers ---------------------------------------------------------------------------------------------------
     def log(self, *a):
@@ -297,7 +308,7 @@ class Rescue:
                            "Pass --exit-pos <virtual_sdcard.file_position of the last poll> (see the runbook, step 3)")
         else:
             log = None
-        if self.stop_age_s is None and end is not None:   # a power cut writes no exit line: use the history's end time
+        if self.stop_age_s is None and end:   # a power cut writes no exit line: use the history's end time (0.0 is no time)
             try:
                 self.stop_age_s = max(0.0, float(self.now()) - float(end))
             except (TypeError, ValueError):
@@ -431,14 +442,19 @@ class Rescue:
                        "nothing moved")
         self.log('  In the Mainsail console type exactly: RESCUE_CONFIRM PHRASE="%s"' % PHRASE)
         self.log("  (waits %d min; a phrase typed before this line does not count: type it again)" % (self.confirm_timeout / 60))
-        if self.part_warning:
-            self.log("  " + self.part_warning)
-            self.announce("PART CHECK: " + self.part_warning)
         t0 = self.now()
+        base_seq = token_seq(base)
         while self.now() - t0 < self.confirm_timeout:
             self.sleep(5)
             tok = self.confirm_token()
-            if tok is not None and tok != base:
+            if tok is None:
+                continue
+            seq = token_seq(tok)
+            if seq < base_seq:   # Klippy restarted: the counter went back. A reset is NOT a confirmation; wait for a real press
+                self.log("  RESCUE_CONFIRM was reset (%s -> %s): a restart is not a confirmation, type the phrase again" % (base, tok))
+                base, base_seq = tok, seq
+                continue
+            if seq > base_seq:
                 self.log("  confirmation received: %s" % tok)
                 return
         raise Stop("no RESCUE_CONFIRM in %d min: nothing moved; the bed stays hot, the resume file stays on the printer"
@@ -507,17 +523,14 @@ class Rescue:
         self.run_log.extend(("  | " + s) for s in lines[-40:])
         return rc
 
-    def check_part_still_attached(self):
+    def note_cold_bed(self):
+        """A press of RESCUE_REQUEST is the owner's statement that the part is still attached (owner, 2026-12-08), so a cold
+        bed is a note in the ticket, not a second question: the person already touched the printer to press it."""
         if not self.suffered_cooling():
             return
-        self.log("  The bed was %.1f C and the stop is %d min old: the part may have come off." %
-                 (self.bed_at_capture, self.stop_age_s / 60))
-        if self.confirm_console:
-            self.part_warning = "Look at the part on the bed: if it may have come off, do NOT type the confirmation."
-            self.log("  " + self.part_warning)
-            return
-        if not self.confirm("Look at the part on the bed: is it still stuck to the plate, in the same place?"):
-            raise Stop("the part may have detached: nothing was moved. Check it by hand, then rerun if it is still attached")
+        bed = "unknown" if self.bed_at_capture is None else "%.1f C" % self.bed_at_capture
+        self.log("  Note: the bed was %s and the stop is %d min old: the part may have come off. The press of RESCUE_REQUEST is "
+                 "taken as 'I looked and it is still attached'." % (bed, self.stop_age_s / 60))
 
     def go(self) -> int:
         try:
@@ -529,7 +542,7 @@ class Rescue:
             self.upload_resume()
             self.pick_probe_spot()
             self.step("6. Look at the part, wait for the bed, then dry run (reads only)")
-            self.check_part_still_attached()
+            self.note_cold_bed()
             self.wait_bed()
             if self.run_runner(True) != 0:
                 raise Stop("the dry run refused (see run-dry.log)")
@@ -580,7 +593,8 @@ class Rescue:
                "| Head box | owner-stated, + %g mm margin (`--allow-unverified`) |" % self.margin,
                "| Probe spot | %s |" % (self.probe_spot,)]
         if self.stop_age_s is not None:
-            out.append("| Bed at capture | %.1f C, stop %d min old |" % (self.bed_at_capture or 0, self.stop_age_s / 60))
+            bed = "unknown" if self.bed_at_capture is None else "%.1f C" % self.bed_at_capture
+            out.append("| Bed at capture | %s, stop %d min old |" % (bed, self.stop_age_s / 60))
         if j:
             out += ["| Stop | line %s `%s` (exit byte %s) |" % (j["stop"]["exit_line_original"], j["stop"]["exit_line_text"], j["stop"]["exit_pos"]),
                     "| Resume | line %s `%s`, layer Z %s |" % (j["resume"]["line_original"], j["resume"]["text"], j["resume"]["layer_z"]),

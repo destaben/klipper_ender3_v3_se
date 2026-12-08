@@ -139,8 +139,8 @@ It does steps 1-3 of this runbook in order and stops at the first failure: captu
 ssh) and pause the job queue only if something is queued; tie the stop to the last history job and download the G-code that printed (size
 and mtime must match the history); build `job.json` + the resume file; bring Klippy back to `ready`, **asking before every power cycle or
 restart**; hold the bed hot (`SET_IDLE_TIMEOUT`, `M140`); upload the resume file without starting it; pick a probe spot (the first candidate
-the runner's own guard accepts with the margin); wait for the bed; ask whether the part is still attached when it has been sitting on a
-bed that went cold (see "Cold bed" below); run `rescue_run.py --dry-run`; then ask for the phrase `I AM AT THE PRINTER` and run it live.
+the runner's own guard accepts with the margin); wait for the bed; run `rescue_run.py --dry-run`; then ask for the phrase
+`I AM AT THE PRINTER` and run it live.
 With `--wait-request` it captures the evidence and brings Klippy back to ready first, then waits (30 min by default) for the
 `RESCUE_REQUEST` button in Mainsail and only then builds and runs: the press is the trigger, and the typed phrase is still the gate.
 With `--confirm-console` the gate is typed in the **Mainsail console** instead of the terminal:
@@ -154,10 +154,16 @@ button records nothing. Validated on the Ender 3 V3 SE on 2026-12-07 through the
 `rescue_trigger.py` runs from cron on the printer host (see [print-rescue-worker.md](print-rescue-worker.md)) and starts
 `rescue_now.py --local --confirm-console` when the button was pressed. `--local` reads the logs and the kernel journal on that
 host instead of over ssh. With stdin closed (cron) an interactive yes/no cannot be asked: the run stops and repeats the question in
-the Mainsail console, so nothing moves without the person. A full mains cut writes no exit line, so that case still ends asking for
-`--exit-pos` in the run ticket (one terminal command); every stop that keeps the Pi powered needs only the console.
+the Mainsail console, so nothing moves without the person. A **mains cut** writes no exit line, and neither does an **emergency stop**
+(`M112` or the webhook stop behind Mainsail's emergency button): in both cases the run stops asking for `--exit-pos` in the ticket (one
+terminal command). An **MCU-lost shutdown** does write the exit line, so the console alone is enough for the stop this feature is built for.
 Everything goes to a run directory (`~/print-rescue-runs/<date-time>`), including `ticket.md`, ready to paste into an issue: review it
 before posting, because the repository is public and the evidence is not.
+
+Both macros start their counter at 0 and a Klipper restart sets it back. The trigger treats a counter at 0 as "nobody pressed" and the
+confirmation gate treats a counter that went backwards as a reset, never as a typed phrase: after a Firmware Restart you press
+`RESCUE_REQUEST` (or type the phrase) again. Do not run a rescue from a terminal while the cron trigger is installed: the press would start
+both. Remove the cron line (or wait for the run to finish) before using the terminal path.
 
 Exit codes: 0 the print was started (or the dry run passed with `--dry-run-only`), 2 stopped or refused before or instead of the live run,
 130 interrupted. `--rate-bps` overrides the file rate (the default is this job's average from the history, which is good enough for the
@@ -166,11 +172,11 @@ overlap: the live test took 351 B/s and resumed on the expected bead). It needs 
 ### Cold bed (why the order matters)
 
 A part sticks to a hot bed. A rescue after a long stop finds it cold, and a cold bed plus a nozzle that has been sitting on the part is the
-combination that detaches it (the 2026-11-07 vase). `rescue_now.py` keeps the order: no motion until the bed is back at the file's
-temperature, and a question to the person if the stop is older than 15 min and the bed was under 40 C at capture. The stop age comes from
-the Klippy exit line, or from the history's `end_time` when a power cut wrote no line. In console mode there is nobody to answer: the
-question becomes a warning printed before the confirmation phrase ("if the part may have come off, do not type it"), and nothing moves
-until the phrase is typed.
+combination that detaches it (the 2026-11-07 vase; a cable clip let go on its own on 2026-12-08 while the bed cooled). `rescue_now.py`
+keeps the order: no motion until the bed is back at the file's temperature, and the slow release lift below. A stop older than 15 min with
+the bed under 40 C at capture is written to the run log and the ticket as a note, not a question: **pressing `RESCUE_REQUEST` is taken as
+"I looked at the part and it is still attached"** (owner, 2026-12-08), which is the same statement the terminal phrase makes. The stop age
+comes from the Klippy exit line, or from the history's `end_time` when a power cut wrote no line.
 
 ### Release lift (first motion after the stop)
 

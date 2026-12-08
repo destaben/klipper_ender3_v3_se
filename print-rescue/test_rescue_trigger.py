@@ -117,6 +117,28 @@ class TestDecision(Base):
             self.f.press()
             self.assertEqual(self.trigger().check(), "printing", st)
 
+    def test_a_counter_at_zero_is_not_a_press(self):
+        # The macro starts at 0 and a Klipper restart sets it back to 0. Only the macro bumps it, so 0 can never be a press.
+        self.f.press(0, 0.0)
+        self.assertEqual(self.trigger().check(), "nothing")
+        self.assertEqual(self.ran, [])
+
+    def test_a_restart_that_resets_the_counter_is_not_a_press(self):
+        self.f.press(5, 300.0)
+        t = self.trigger()
+        t.fire(t.token())
+        self.f.press(0, 0.0)   # FIRMWARE_RESTART in Mainsail
+        self.assertEqual(t.check(), "nothing")
+        self.assertEqual(len(self.ran), 1)
+        self.f.press(1, 40.0)  # a real press after the restart
+        self.assertEqual(t.check(), "run")
+
+    def test_a_failed_print_state_read_refuses_instead_of_assuming_no_print(self):
+        self.f.press()
+        self.f.route("/printer/objects/query?print_stats", {"error": {"message": "boom"}})
+        self.assertEqual(self.trigger().check(), "print-state-unknown")
+        self.assertEqual(self.ran, [])
+
     def test_a_press_after_a_completed_job_is_ignored(self):
         self.f.route("/server/history/list?limit=1", {"result": {"jobs": [{"status": "completed"}]}})
         self.f.press()

@@ -7,10 +7,14 @@ and [print-rescue-live-validation-2026-11-07.md](print-rescue-live-validation-20
 Raw evidence (logs, G-code, printer config) contains host data and is NOT in the repo; it lived on the maintainer's machine and in a private notes repo.
 
 > **Branch `feat/print-rescue-p2`: moved out of PR #114 (read-only phase 1). Do not run `rescue_run.py` against a printer until these review findings (PR #114, review of 5e5a296) are closed:**
-> 1. `rescue_run.py` moves a real printer and is not reviewed as safety-critical; `--dry-run` is opt-in.
+> 1. ~~`rescue_run.py` moves a real printer and is not reviewed as safety-critical; `--dry-run` is opt-in.~~ Closed: reviewed by the
+>    bug-hunter pass (0 severe open findings) and `rescue_now.py` always runs the dry run before asking for the phrase. The runner is
+>    still the part that moves the head: read the refusal catalogue before changing it.
 > 2. ~~`probe_z`, "no trigger" branch: it redeclares `Z=z_offset` and repeats~~ Changed 2026-11-28 (council decision): a stroke without a trigger stops the run. Untested on hardware.
 > 3. ~~`rescue_job.py --resume-name` is joined into the output path with no traversal or overwrite check.~~ Fixed 2026-11-10: a plain `*.gcode` name only, and the CLI never overwrites.
 > 4. `rescue_job.py build_job` is a second job builder that skips the planner's R07/R09/R14/R15 refusals and uses a byte-based overlap.
+>    Accepted (2026-12-08): the builder is intentionally a byte-offset builder, validated byte for byte against the 2026-11-08 resume; the
+>    safety refusals live in the runner's preflight (R13/R14, z_offset, head box, probe spot), which runs after it and before any motion.
 > 5. ~~`power_cycle_and_rebuild` swallows a failed `device_power` call~~ (fixed 2026-11-10: it stops the run) and poll errors (still tolerated while waiting for `ready`).
 >
 > Also fixed 2026-11-10: a refused preflight (a print is active, R13, a cold bed...) used to run the abort cleanup, which switched off the nozzle and raised Z; it now sends nothing until preflight has passed.
