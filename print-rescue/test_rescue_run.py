@@ -20,12 +20,16 @@ FAR_PART = {"x0": 10.0, "x1": 40.0, "y0": 100.0, "y1": 130.0, "top": 81.6}
 class FakeMoonraker:
     """Just enough of Moonraker/Klipper to run the sequence: tracks X/Y/Z, relative mode, temperatures and the command log."""
 
-    def __init__(self, probe_script=None, z_offset=2.96, queue=None, files=None, bed=60.0, print_state="standby"):
+    def __init__(self, probe_script=None, z_offset=2.96, queue=None, files=None, bed=60.0, print_state="standby",
+                 queue_paused=False, extruder_temp=220.0):
         self.cmds, self.calls, self.xy_moves, self.home_z = [], [], [], []
         self.x = self.y = self.z = 0.0
         self.rel = False
         self.probe_script = list(probe_script or ["ok"])
         self.z_offset, self.queue, self.bed = z_offset, queue or [], bed
+        self.queue_paused = queue_paused
+        self.extruder_follows = extruder_temp == "follow"   # M104 sets the reported temperature (a heater that works)
+        self.extruder = 220.0 if self.extruder_follows else float(extruder_temp)
         self.files = files if files is not None else ["resume_test.gcode"]
         self.targets = {"extruder": 0, "bed": 0}
         self.started = None
@@ -57,6 +61,8 @@ class FakeMoonraker:
             self.z = self.z + d["Z"] if self.rel and "Z" in d else d.get("Z", self.z)
         elif cmd.startswith("M104 S"):
             self.targets["extruder"] = int(cmd.split("S")[1])
+            if self.extruder_follows:
+                self.extruder = float(self.targets["extruder"])
         elif cmd.startswith("PROBE"):
             r = self.probe_script.pop(0)
             if r == "ok":
@@ -80,9 +86,9 @@ class FakeMoonraker:
                 "print_stats": {"state": self.print_state},
                 "configfile": {"settings": {"bltouch": {"z_offset": self.z_offset}}},
                 "heater_bed": {"temperature": self.bed},
-                "extruder": {"temperature": 220.0}}}}
+                "extruder": {"temperature": self.extruder}}}}
         if path == "/server/job_queue/status":
-            return {"result": {"queued_jobs": self.queue}}
+            return {"result": {"queued_jobs": self.queue, "is_paused": self.queue_paused}}
         if path.startswith("/server/files/list"):
             return {"result": [{"path": f} for f in self.files]}
         if path == "/printer/print/start":
@@ -420,6 +426,28 @@ class TestRun(unittest.TestCase):
             r, _ = make(f)
             self.assertEqual(r.run(), 1)
             self.assertFalse([c for c in f.cmds if c.startswith("G28")])
+
+    def test_a_paused_queue_with_jobs_is_accepted_and_they_stay_queued(self):
+        f = FakeMoonraker(queue=[{"filename": "next.gcode"}], queue_paused=True)
+        r, out = make(f)
+        self.assertEqual(r.run(), 0, out)
+        self.assertEqual(f.started, "resume_test.gcode")
+        self.assertEqual(f.queue, [{"filename": "next.gcode"}])   # the run must not start or drop them
+        self.assertTrue(any("paused with 1 job" in l for l in out), out)
+
+    def test_the_nozzle_cooling_returns_as_soon_as_it_is_cool_enough(self):
+        f = FakeMoonraker(probe_script=["ok"], extruder_temp="follow")   # M104 sets the reported temperature
+        r, out = make(f)
+        self.assertEqual(r.run(), 0, out)
+        self.assertIn("nozzle 0 C", "\n".join(out))   # M104 S0 was already sent: cold enough at once
+        self.assertIn("PROBE PROBE_SPEED=5", f.cmds)
+
+    def test_a_nozzle_that_never_reaches_the_release_temperature_is_lifted_anyway(self):
+        f = FakeMoonraker(extruder_temp=40.0)   # a heater that never warms: the release must not abort the run
+        r, out = make(f)
+        r.release_nozzle()
+        self.assertTrue(any("lifting at the current temperature" in l for l in out), out)
+        self.assertIn("G1 Z1.0 F60", f.cmds)
 
     def test_hot_dwell_over_the_limit_cools_and_lifts_instead_of_starting(self):
         f = FakeMoonraker()

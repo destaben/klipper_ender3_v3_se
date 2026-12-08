@@ -100,18 +100,24 @@ This is the path with no terminal on the Mac: the Pi polls, and the person only 
 
 | Check | Why |
 |---|---|
-| the `RESCUE_REQUEST` macro exists and its token (seq@stamp) differs from the last handled one | one press, one run; a crash does not retry, pressing again does |
+| the `RESCUE_REQUEST` macro exists, its counter is at least 1, and its token (seq@stamp) differs from the last handled one | one press, one run; a counter at 0 is a restart, not a press, and a crash does not retry |
 | Klippy is `ready` | a macro cannot even run in `shutdown`; bring it back first |
-| `print_stats` is not `printing`/`paused` | never start a rescue on top of a live print |
-| the last history job ended abnormal (`error`, `klippy_shutdown`, `cancelled`, ...) | a press after a `completed` job does nothing |
+| `print_stats` reads a known state and is not `printing`/`paused` | never start a rescue on top of a live print; a failed read refuses (it does not assume "no print") |
+| the last history job ended abnormal (`error`, `klippy_shutdown`, `interrupted`, ...) | a press after a `completed` job does nothing, and a deliberate **Cancel** in Mainsail is not a rescue moment; the console says so when a press finds nothing to rescue |
 
 The handled token is written to `~/.local/state/print-rescue/trigger.json` **before** the agent starts, so a crash cannot make the
 next tick launch a second run for the same press. `--check` prints the decision and runs nothing; `--dry-run-only` passes that flag
 to the agent. Kernel-quiet: only a change of decision is logged, and `trigger.log` rotates at 1 MB.
 
-Limit: a full mains cut writes no "Exiting SD card print" line, so the agent cannot find the resume line and stops asking for
-`--exit-pos` (the ticket says so). That case still needs one terminal command; every stop that keeps the Pi powered works from
-the console alone.
+Limit: a full mains cut writes no "Exiting SD card print" line, and neither does an emergency stop (`M112`, or the webhook stop behind
+Mainsail's emergency button), so the agent cannot find the resume line and stops asking for `--exit-pos` (the ticket says so). Those two
+cases still need one terminal command. An MCU-lost shutdown does write the exit line, so the stop this feature is built for works from the
+console alone.
+
+The confirmation gate waits 15 min. If nobody types the phrase, the run stops with the bed still at print temperature and the resume file
+on the printer, and Klipper's own idle timeout (set to 4 h) turns the heaters off. Pressing `RESCUE_REQUEST` again is a fresh attempt (new
+run directory, new resume file). Do not run a rescue from a terminal while the cron line is installed: the press starts both. Remove the
+cron line first.
 
 ## Use (on the worker)
 

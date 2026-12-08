@@ -249,6 +249,55 @@ class TestHappyPath(Base):
         self.assertIn("RESCUE_CONFIRM macro is not installed", self.ticket())
         self.assertTrue(all(i.dry for i in FakeRunner.instances))
 
+    def test_a_klipper_restart_resetting_the_counter_is_not_the_confirmation(self):
+        # The counter starts at 0 and a Klipper restart sets it back: a reset must never be read as a typed phrase.
+        self.p.confirm = {"seq": 1, "stamp": 100.0}   # a phrase was already accepted in an earlier attempt
+        self.answers = ["y"]
+        r = self.rescue(confirm_console=True, confirm_timeout=40)
+        original, polls = r.api, []
+
+        def restart(method, path, data=None, timeout=60):
+            if "RESCUE_CONFIRM" in path:
+                polls.append(1)
+                if len(polls) > 1:   # the first read is the baseline, taken before the restart
+                    self.p.confirm = {"seq": 0, "stamp": 0.0}   # FIRMWARE_RESTART in Mainsail
+            return original(method, path, data, timeout)
+        r.api = restart
+        self.assertEqual(r.go(), 2)
+        self.assertIn("was reset", "\n".join(self.lines))
+        self.assertIn("no RESCUE_CONFIRM", self.ticket())
+        self.assertTrue(all(i.dry for i in FakeRunner.instances))
+
+    def test_a_press_after_a_restart_still_confirms(self):
+        self.p.confirm = {"seq": 2, "stamp": 100.0}
+        self.answers = ["y"]
+        r = self.rescue(confirm_console=True, confirm_timeout=3600)
+        original, polls = r.api, []
+
+        def reset_then_press(method, path, data=None, timeout=60):
+            if "RESCUE_CONFIRM" in path:
+                polls.append(1)
+                if len(polls) == 2:
+                    self.p.confirm = {"seq": 0, "stamp": 0.0}   # the restart
+                elif len(polls) == 4:
+                    self.p.confirm = {"seq": 1, "stamp": 7.0}   # the phrase typed after it
+            return original(method, path, data, timeout)
+        r.api = reset_then_press
+        self.assertEqual(r.go(), 0)
+        self.assertIn("was reset", "\n".join(self.lines))
+        self.assertIn("confirmation received", "\n".join(self.lines))
+        self.assertEqual([i.dry for i in FakeRunner.instances if i.spot == r.probe_spot][-1], False)
+
+    def test_an_end_time_of_zero_is_not_a_stop_time(self):
+        # A power cut writes no exit line; a history end_time of 0.0 must not claim a stop 28 million minutes old.
+        r = self.rescue(exit_pos=self.exit_pos)
+        job = self.p.history_job()
+        job.update(end_time=0.0, start_time=0.0)
+        self.p.history_job = lambda: job
+        r.capture()
+        r.build()
+        self.assertIsNone(r.stop_age_s)
+
     def test_dry_run_only_never_starts_the_live_runner(self):
         self.assertEqual(self.rescue(dry_run_only=True).go(), 0)
         self.assertTrue(all(i.dry for i in FakeRunner.instances))
@@ -280,12 +329,22 @@ class TestRefusals(Base):
         self.assertEqual(self.rescue().go(), 0)
         self.assertEqual(self.p.power.count("/machine/device_power/off?printer"), 1)
 
-    def test_a_part_that_sat_on_a_cold_bed_must_be_looked_at_before_moving(self):
-        self.p.bed = 24.0
-        self.answers = ["y", "n"]   # power cycle, then "is it still attached?" -> no
-        self.assertEqual(self.rescue().go(), 2)
-        self.assertTrue(all(i.dry for i in FakeRunner.instances))   # only the probe-spot check, no run
-        self.assertIn("may have come off", "\n".join(self.lines))
+    def test_a_part_that_sat_on_a_cold_bed_is_only_noted_not_asked(self):
+        # The press of RESCUE_REQUEST is the owner's statement that the part is still attached (owner, 2026-12-08).
+        self.answers = []   # any question would raise EOFError
+        for console in (False, True):
+            self.lines.clear()
+            r = self.rescue(confirm_console=console)
+            r.bed_at_capture, r.stop_age_s = 24.0, 3600.0
+            r.note_cold_bed()
+            self.assertIn("taken as 'I looked and it is still attached'", "\n".join(self.lines))
+            self.assertFalse(any("is it still" in l for l in self.lines))
+
+    def test_a_missing_bed_reading_does_not_crash_the_cold_bed_note(self):
+        r = self.rescue(confirm_console=True)
+        r.bed_at_capture, r.stop_age_s = None, 3600.0
+        r.note_cold_bed()
+        self.assertIn("bed was unknown", "\n".join(self.lines))
 
     def test_a_normal_end_is_not_rescued(self):
         self.p.status = "completed"
