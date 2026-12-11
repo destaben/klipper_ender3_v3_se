@@ -141,7 +141,8 @@ class Base(unittest.TestCase):
         if cmd.startswith("date"):
             return "1800000000\n"
         if cmd.startswith("docker logs -t --since"):
-            return "noise\n%s INFO:root:Exiting SD card print (position %d)\n" % (stamp, self.exit_pos)
+            fresh = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(1_800_000_000 - 1)) + ".0Z INFO:root:Stats\n"
+            return "noise\n%s INFO:root:Exiting SD card print (position %d)\n%s" % (stamp, self.exit_pos, fresh)
         if cmd.startswith("docker logs klipper"):
             return "old job\nExiting SD card print (position 12)\nExiting SD card print (position %d)\n" % self.exit_pos
         return "log\n"
@@ -152,6 +153,41 @@ class Base(unittest.TestCase):
         return rn.Rescue(self.p.api, self.p.get_bytes, self.p.upload, self.ssh, self.tmp.name, PROFILE,
                          ask=self.answer, say=self.say, now=lambda: self.clock[0],
                          sleep=lambda s: self.clock.__setitem__(0, self.clock[0] + s), **kw)
+
+
+def _line(t, text):
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + ".0Z " + text + "\n"
+
+
+class TestDamagedDockerLog(Base):
+    """A power cut leaves NUL bytes in Docker's log: `docker logs --since` stops there without an error."""
+    NOW = 1_800_000_000
+
+    def docker(self, since_text, tail_texts):
+        def ssh(cmd):
+            self.ssh_cmds.append(cmd)
+            if cmd.startswith("date"):
+                return "%d\n" % self.NOW
+            if "--since" in cmd:
+                return since_text
+            return tail_texts.get(int(cmd.split("--tail ")[1].split()[0]), since_text)
+        r = self.rescue()
+        r.ssh = ssh
+        return r
+
+    def test_a_truncated_since_read_falls_back_to_tail_and_ignores_older_jobs(self):
+        stale = _line(self.NOW - 9000, "INFO:root:Exiting SD card print (position 12)")
+        tail = (_line(self.NOW - 9000, "INFO:root:Exiting SD card print (position 12)")
+                + _line(self.NOW - 300, "INFO:root:Exiting SD card print (position 777)")
+                + _line(self.NOW - 1, "INFO:root:Stats"))
+        text = self.docker(stale, {3000: tail})._log_since(self.NOW - 600)
+        self.assertIn("position 777", text)
+        self.assertNotIn("position 12)", text)
+
+    def test_an_exit_line_from_a_read_that_stops_early_is_never_used(self):
+        stale = _line(self.NOW - 500, "INFO:root:Exiting SD card print (position 12)")   # a pause earlier in this job
+        with self.assertRaises(rn.Stop):
+            self.docker(stale, {})._log_since(self.NOW - 600)
 
 
 class TestHappyPath(Base):
@@ -360,7 +396,7 @@ class TestRefusals(Base):
         self.assertEqual(self.p.uploads, {})
 
     def test_no_exit_line_since_the_job_started_asks_for_exit_pos(self):
-        self.ssh = lambda cmd: "no exit here\n"
+        self.ssh = lambda cmd: "1800000000\n" if cmd.startswith("date") else _line(1_800_000_000, "no exit here")
         r = self.rescue()
         self.assertEqual(r.go(), 2)
         self.assertIn("--exit-pos", r.outcome)
