@@ -15,8 +15,10 @@ local time, UTC+1). The scrubbed evidence is in `print-rescue/fixtures/`
 - **Diagnosis (established from the Klippy `Stats` lines)**: `receive_seq`
   froze while `send_seq` advanced and `bytes_read` stopped. There was no
   `Reactor ... busy` warning before the shutdown.
-- **Root cause: UNKNOWN.** Nothing here shows why the read URB stopped: cable,
-  EMI, USB power, the adapter or the host controller are all still open.
+- **Root cause: not established at the time; resolved later, see
+  [Resolution](#resolution-issue-124).** Nothing in this log shows why the
+  read URB stopped: cable, EMI, USB power, the adapter or the host controller
+  were all open.
 - **Not host load**: no `Reactor ... busy` warning before the shutdown (the
   only one came after it), system load 0.23, about 500 MB free, Pi at 59 C.
 - The same kernel message had appeared once before in this print, at 07:51:48
@@ -139,3 +141,32 @@ wrong, and that must be resolved before phase 2.
   stop it was over the part. Check where it lands before any restart.
 - Two USB stalls in one print point at the link, but the cause is not known.
   Repeat stalls should be investigated before long prints.
+
+## Resolution (issue #124)
+
+The stalls stopped after the changes of 2026-11-23, applied together:
+new USB cables (the old ones were failing and were discarded),
+`dwc_otg.fiq_fsm_enable=0`, and a re-checked cable run.
+
+- **Evidence.** Every job since 2026-11-23 completed with no `urb stopped: -32`
+  during the print. The longest were 6 h 29 min (2026-12-05) and 6 h 17 min
+  (2026-12-10, with `cadvisor` and `klipper-connect` running), both well past
+  the 3 h 45 min at which the earlier stalls occurred. MCU counters stayed at
+  `bytes_retransmit` 9, `bytes_invalid` 0.
+- **Probable cause:** the old USB cables. Not proven, because the changes were
+  made at once and the old cables were discarded, so there is no revert test.
+  `fiq_fsm_enable=0` is harmless and kept. `cadvisor` and `klipper-connect` are
+  not involved.
+- **Lessons.**
+  - A single `-32` is not the failure; several were survived. The stall came
+    hours into a print.
+  - A `-32` plus a CH340 disconnect about 11 min after a job is the automatic
+    power-off, not a fault. Count only `-32` during a job
+    (`rpi_usb_serial_errors_total` rises by exactly +2 / +1 per power-off,
+    see [rpi-metrics.md](rpi-metrics.md)).
+  - Read the kernel log together with the operator's timeline before calling a
+    disconnect a fault.
+  - Capture the Klippy logs within about an hour (Docker log rotation) and keep
+    the journal persistent.
+  - Change one thing at a time when possible; applying several at once lost
+    the attribution here.
