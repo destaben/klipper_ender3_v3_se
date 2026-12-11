@@ -1,6 +1,6 @@
 # Incident 2026-11-07: USB link stall during a print, manual resume
 
-Factual log of a print that Klipper shut down after 2 h 21 min, and of how it
+Factual log of a print that Klipper shut down after 2 h 21 min of job time (the later sections measure from the first `-32` and the final stall, so figures differ), and of how it
 was resumed. Times are UTC unless marked local (the host's kernel log is in
 local time, UTC+1). The scrubbed evidence is in `print-rescue/fixtures/`
 (see its `SOURCES.md`); the procedure that came out of it is in
@@ -15,8 +15,10 @@ local time, UTC+1). The scrubbed evidence is in `print-rescue/fixtures/`
 - **Diagnosis (established from the Klippy `Stats` lines)**: `receive_seq`
   froze while `send_seq` advanced and `bytes_read` stopped. There was no
   `Reactor ... busy` warning before the shutdown.
-- **Root cause: UNKNOWN.** Nothing here shows why the read URB stopped: cable,
-  EMI, USB power, the adapter or the host controller are all still open.
+- **Root cause: not established at the time; resolved later, see
+  [Resolution](#resolution-issue-124).** Nothing in this log shows why the
+  read URB stopped: cable, EMI, USB power, the adapter or the host controller
+  were all open.
 - **Not host load**: no `Reactor ... busy` warning before the shutdown (the
   only one came after it), system load 0.23, about 500 MB free, Pi at 59 C.
 - The same kernel message had appeared once before in this print, at 07:51:48
@@ -137,5 +139,37 @@ wrong, and that must be resolved before phase 2.
   loads the bed mesh (`BED_MESH_PROFILE LOAD=`).
 - The CR Touch pin sits 23 mm left and 14.5 mm in front of the nozzle; at the
   stop it was over the part. Check where it lands before any restart.
-- Two USB stalls in one print point at the link, but the cause is not known.
+- Two USB stalls in one print point at the link, but the cause was not known at the time (see the Resolution below).
   Repeat stalls should be investigated before long prints.
+
+## Resolution (issue #124)
+
+The stalls stopped after the changes of 2026-11-23, applied together:
+new USB cables (the old ones were failing and were discarded),
+`dwc_otg.fiq_fsm_enable=0`, and a re-checked cable run.
+
+- **Evidence.** Every job since 2026-11-23 completed with no `urb stopped: -32`
+  during the print. The longest were 6 h 29 min (2026-12-05) and 6 h 17 min
+  (2026-12-10, with `cadvisor` and `klipper-connect` running). Earlier fatal
+  stalls came after 2 h 03 min to 3 h 45 min of printing (the latter on
+  2026-11-22, a later incident than the one logged above; in this one the first
+  `-32` was about 7 min in and the fatal one about 2 h 25 min in). MCU counters
+  stayed at `bytes_retransmit` 9, `bytes_invalid` 0. The job durations come from
+  Moonraker history and the Pi kernel journal, which this repo does not contain.
+- **Probable cause:** the old USB cables. Not proven, because the changes were
+  made at once and the old cables were discarded, so there is no revert test.
+  `fiq_fsm_enable=0` is harmless and kept. `cadvisor` and `klipper-connect` are
+  not involved.
+- **Lessons.**
+  - A single `-32` is not the failure; several were survived. The stall came
+    hours into a print.
+  - A `-32` plus a CH340 disconnect about 11 min after a job is the automatic
+    power-off, not a fault. The `rpi_usb_serial_errors_total` metric does not
+    filter by job, so compare each event's timestamp with the job times (see
+    [rpi-metrics.md](rpi-metrics.md)).
+  - Read the kernel log together with the operator's timeline before calling a
+    disconnect a fault.
+  - Capture the Klippy logs within about an hour (Docker log rotation) and keep
+    the journal persistent.
+  - Change one thing at a time when possible; applying several at once lost
+    the attribution here.
