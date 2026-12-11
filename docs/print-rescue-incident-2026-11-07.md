@@ -150,9 +150,12 @@ new USB cables (the old ones were failing and were discarded),
 
 - **Evidence.** Every job since 2026-11-23 completed with no `urb stopped: -32`
   during the print. The longest were 6 h 29 min (2026-12-05) and 6 h 17 min
-  (2026-12-10, with `cadvisor` and `klipper-connect` running), both well past
-  the 3 h 45 min at which the earlier stalls occurred. MCU counters stayed at
-  `bytes_retransmit` 9, `bytes_invalid` 0.
+  (2026-12-10, with `cadvisor` and `klipper-connect` running). Earlier fatal
+  stalls came after 2 h 03 min to 3 h 45 min of printing (the latter on
+  2026-11-22, a later incident than the one logged above; in this one the first
+  `-32` was about 7 min in and the fatal one about 2 h 25 min in). MCU counters
+  stayed at `bytes_retransmit` 9, `bytes_invalid` 0. The job durations come from
+  Moonraker history and the Pi kernel journal, which this repo does not contain.
 - **Probable cause:** the old USB cables. Not proven, because the changes were
   made at once and the old cables were discarded, so there is no revert test.
   `fiq_fsm_enable=0` is harmless and kept. `cadvisor` and `klipper-connect` are
@@ -161,9 +164,9 @@ new USB cables (the old ones were failing and were discarded),
   - A single `-32` is not the failure; several were survived. The stall came
     hours into a print.
   - A `-32` plus a CH340 disconnect about 11 min after a job is the automatic
-    power-off, not a fault. Count only `-32` during a job
-    (`rpi_usb_serial_errors_total` rises by exactly +2 / +1 per power-off,
-    see [rpi-metrics.md](rpi-metrics.md)).
+    power-off, not a fault. The `rpi_usb_serial_errors_total` metric does not
+    filter by job, so compare each event's timestamp with the job times (see
+    [rpi-metrics.md](rpi-metrics.md)).
   - Read the kernel log together with the operator's timeline before calling a
     disconnect a fault.
   - Capture the Klippy logs within about an hour (Docker log rotation) and keep

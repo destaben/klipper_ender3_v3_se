@@ -81,7 +81,7 @@ the next print: `ssh <alias> 'journalctl -k -f --no-pager' >> <dir>/kernel-strea
 
 | What you see | Cause | Do |
 |---|---|---|
-| Klippy `shutdown`, `Lost communication with MCU 'mcu'` | the `-32` stall (cause still unknown) | `SET_IDLE_TIMEOUT TIMEOUT=14400` and `M140 S<bed>` if it answers; otherwise power-cycle the printer (Moonraker device `printer` off >= 25 s, on) |
+| Klippy `shutdown`, `Lost communication with MCU 'mcu'` | the `-32` stall (probably the old USB cables, not proven; see [the incident's Resolution](print-rescue-incident-2026-11-07.md#resolution-issue-124)) | `SET_IDLE_TIMEOUT TIMEOUT=14400` and `M140 S<bed>` if it answers; otherwise power-cycle the printer (Moonraker device `printer` off >= 25 s, on) |
 | After a Pi reboot Klippy says `Include file '/run/klipper/mmu_temp.cfg' does not exist` | boot race: Klippy starts before `mmu-fallback` writes it | `POST /printer/restart` |
 | `Can not update MCU 'PICO_MMU' config as it is shutdown` | the MMU Pico stays powered by the Pi and keeps its shutdown | `POST /printer/firmware_restart` (about 60 s to `ready`) |
 | Pi and board down, then back on their own | mains power cut (the log just ends, no `shutdown` line) | as above, then use `--exit-pos` in step 3 |
