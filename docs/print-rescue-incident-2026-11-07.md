@@ -1,6 +1,6 @@
 # Incident 2026-11-07: USB link stall during a print, manual resume
 
-Factual log of a print that Klipper shut down after 2 h 21 min, and of how it
+Factual log of a print that Klipper shut down after 2 h 21 min of job time (the later sections measure from the first `-32` and the final stall, so figures differ), and of how it
 was resumed. Times are UTC unless marked local (the host's kernel log is in
 local time, UTC+1). The scrubbed evidence is in `print-rescue/fixtures/`
 (see its `SOURCES.md`); the procedure that came out of it is in
@@ -139,7 +139,7 @@ wrong, and that must be resolved before phase 2.
   loads the bed mesh (`BED_MESH_PROFILE LOAD=`).
 - The CR Touch pin sits 23 mm left and 14.5 mm in front of the nozzle; at the
   stop it was over the part. Check where it lands before any restart.
-- Two USB stalls in one print point at the link, but the cause is not known.
+- Two USB stalls in one print point at the link, but the cause was not known at the time (see the Resolution below).
   Repeat stalls should be investigated before long prints.
 
 ## Resolution (issue #124)

@@ -315,9 +315,10 @@ emergency stop. Every assumption below is unverified:
 * The final descent has no gap confirmation or paper test; the gantry tilt is not measured.
 * `rescue_run.py` has no Mainsail macro that starts it. A request-only macro plus a worker that prepares the plan and waits for a typed
   confirmation exist (not deployed, stub-tested): see [print-rescue-worker.md](print-rescue-worker.md). The run itself stays manual.
-* The cause of the `-32` stalls is not known (kernel `urb stopped: -32` on the CH340, `dwc_otg` FSM warnings, no undervoltage). Cables moved
-  and a short test print ran clean; two longer prints stopped. Software is not ruled out (new containers on 2026-11-04/05).
-* The Pi journal is volatile: a reboot loses the previous boot's kernel log. Keep the kernel stream running on another machine.
+* The `-32` stalls stopped after the 2026-11-23 changes (new USB cables, `dwc_otg.fiq_fsm_enable=0`). The probable cause is the old cables, not
+  proven: see [the incident's Resolution](print-rescue-incident-2026-11-07.md#resolution-issue-124). `cadvisor` and `klipper-connect` are not involved.
+* The Pi journal is volatile by default (Raspberry Pi OS): a reboot loses the previous boot's kernel log. Either make it persistent (`Storage=persistent`
+  in a journald drop-in) or keep the kernel stream running on another machine.
 
 ## Reproduce the checks
 
