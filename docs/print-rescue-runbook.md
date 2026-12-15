@@ -169,6 +169,12 @@ Exit codes: 0 the print was started (or the dry run passed with `--dry-run-only`
 130 interrupted. `--rate-bps` overrides the file rate (the default is this job's average from the history, which is good enough for the
 overlap: the live test took 351 B/s and resumed on the expected bead). It needs `python3` and ssh access to the printer host; nothing else.
 
+### Damaged Docker log after a power cut
+
+A mains cut can leave NUL bytes in Docker's json log of the `klipper` container. `docker logs` then stops there without an error, for
+`--since` and for large `--tail` values, even though Klipper keeps writing. `rescue_now.py` only trusts a read whose last line is recent
+and otherwise reads from the end with a smaller `--tail`. By hand, check the timestamp of the last line before you trust an exit position.
+
 ### Cold bed (why the order matters)
 
 A part sticks to a hot bed. A rescue after a long stop finds it cold, and a cold bed plus a nozzle that has been sitting on the part is the
