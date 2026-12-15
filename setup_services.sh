@@ -126,6 +126,8 @@ fi
 # earlier rpi-metrics line is replaced. Remove with:
 #   crontab -l | grep -vF 'scripts/rpi-metrics.sh' | crontab -   (as the same user)
 ./scripts/install-rpi-cron.sh "$(pwd)"
+# Hardware watchdog: reboot the Pi if it hangs (issue #136). Failures are not fatal.
+sudo ./scripts/enable-watchdog.sh || echo "WARNING: could not enable the hardware watchdog."
 # Use sg to apply docker group membership without requiring a new login session
 sg docker -c "docker compose up -d"
 
