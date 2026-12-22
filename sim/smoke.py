@@ -82,6 +82,87 @@ def check_virtual_mmu_guard(path):
         raise ValueError("%s did not refuse on a virtual MMU" % script)
 
 
+def homed_axes(path):
+    objects = call(path, "objects/query", {"objects": {"toolhead": ["homed_axes"]}})
+    return objects["status"]["toolhead"]["homed_axes"]
+
+
+def script(path, text):
+    call(path, "gcode/script", {"script": text})
+
+
+def check_pause_keeps_position(path):
+    # The idle timeout must not switch the motors off while a print is paused:
+    # M84 clears the homing state and the pause position is lost. Outside a
+    # pause it keeps Klipper's default (heaters off, motors off).
+    # SET_KINEMATIC_POSITION marks the axes homed without moving anything.
+    # Klipper only answers "Unknown command" to a missing macro, without an
+    # error, so check first that the macro exists and [idle_timeout] calls it.
+    objects = call(path, "objects/query", {"objects": {"configfile": ["settings"]}})
+    settings = objects["status"]["configfile"]["settings"]
+    if "gcode_macro _idle_timeout" not in settings:
+        raise ValueError("macro _IDLE_TIMEOUT is not defined")
+    if "_IDLE_TIMEOUT" not in settings.get("idle_timeout", {}).get("gcode", ""):
+        raise ValueError("[idle_timeout] gcode does not call _IDLE_TIMEOUT")
+    script(path, "SET_KINEMATIC_POSITION X=100 Y=100 Z=10")
+    script(path, "PAUSE_BASE")
+    try:
+        script(path, "_IDLE_TIMEOUT")
+        if homed_axes(path) != "xyz":
+            raise ValueError("idle timeout during a pause cleared the homing state")
+        # The hotend is off now. Loading filament afterwards moves the extruder
+        # and puts idle_timeout back to Ready, so RESUME must learn from
+        # idle_state that it has to reheat to the temperature saved at PAUSE.
+        if not resume_vars(path)["idle_state"]:
+            raise ValueError("idle timeout during a pause did not set idle_state for RESUME")
+    finally:
+        script(path, "CLEAR_PAUSE")
+        script(path, "SET_GCODE_VARIABLE MACRO=_MAINSAIL_RESUME VARIABLE=idle_state VALUE=False")
+    script(path, "_IDLE_TIMEOUT")
+    if homed_axes(path) != "":
+        raise ValueError("idle timeout outside a pause did not switch the motors off")
+
+
+def resume_vars(path):
+    objects = call(path, "objects/query", {"objects": {"gcode_macro _MAINSAIL_RESUME": None}})
+    return objects["status"]["gcode_macro _MAINSAIL_RESUME"]
+
+
+def check_second_pause_keeps_saved_temp(path):
+    # A PAUSE (or M600) while already paused must not overwrite the hotend
+    # temperature saved by the first PAUSE: after the idle timeout the target is
+    # 0, and RESUME would then "restore" 0 degrees and resume with a cold nozzle.
+    # M84 first: with the axes unhomed PAUSE cannot park, so nothing moves.
+    script(path, "M84")
+    script(path, "SET_GCODE_VARIABLE MACRO=_MAINSAIL_RESUME VARIABLE=last_extruder_temp "
+                 "VALUE=\"{'restore': True, 'temp': 215.0}\"")
+    script(path, "PAUSE_BASE")
+    try:
+        script(path, "PAUSE")
+        saved = resume_vars(path)["last_extruder_temp"]
+        if saved.get("temp") != 215.0:
+            raise ValueError("PAUSE while paused overwrote the saved temperature: %r" % saved)
+    finally:
+        script(path, "CLEAR_PAUSE")
+
+
+def check_cut_refused_when_paused(path):
+    # With the motors off during a pause, the filament cut must refuse instead
+    # of faking Z with SET_KINEMATIC_POSITION, which resumes at a wrong height.
+    # The refusal comes from the template, before any line runs, so nothing moves.
+    script(path, "M84")
+    script(path, "PAUSE_BASE")
+    try:
+        script(path, "_SP_TIP_FORM")
+    except ValueError as e:
+        if "print position is lost" not in str(e):
+            raise
+    else:
+        raise ValueError("_SP_TIP_FORM ran with Z unhomed during a pause")
+    finally:
+        script(path, "CLEAR_PAUSE")
+
+
 def main():
     path = sys.argv[1]
     # save_variables backs the MMU state; a missing section means the
@@ -109,7 +190,17 @@ def main():
         print("virtual MMU guard check failed: %s" % e, flush=True)
         return 1
     print("virtual MMU guard check ok", flush=True)
-    return 0
+    status = 0
+    for check in (check_pause_keeps_position, check_second_pause_keeps_saved_temp,
+                  check_cut_refused_when_paused):
+        try:
+            check(path)
+        except (ValueError, OSError) as e:
+            print("%s failed: %s" % (check.__name__, e), flush=True)
+            status = 1
+            continue
+        print("%s ok" % check.__name__, flush=True)
+    return status
 
 
 if __name__ == "__main__":
