@@ -67,7 +67,9 @@ docker run --rm -v "$PWD/config:/printer-config:ro" -e SIM_READY_TIMEOUT=180 kli
 It does not cover what the sim skips, which the run prints as `sim: not
 loaded, ...` (currently two MCU temperature sensors). Heating and motion are
 not simulated. The run also executes `sim/smoke.py`, which checks that the
-virtual-MMU guards refuse lane changes.
+virtual-MMU guards refuse lane changes and that a paused print keeps its
+position (see `docs/pause-resume.md`). Docker on Fedora (SELinux) needs
+`--security-opt label=disable` on that `docker run` to read the mounted config.
 
 ### Watcher unit tests (if you touched `mmu-fallback/`)
 Runs `mmu-fallback/test_mmu_link.py` (also run by sim-boot in CI). Standard library only, no Docker needed:

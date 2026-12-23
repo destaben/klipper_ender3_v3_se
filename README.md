@@ -200,7 +200,7 @@ All services are defined in `docker-compose.yaml` and managed via Docker Compose
 ├── scripts/                   # rpi-metrics.sh (Pi health metrics for node-exporter), install-rpi-cron.sh, klipper-wait-mmu.sh (klipper start wait for the MMU links) and unit tests; see docs/rpi-metrics.md and docs/virtual-mmu.md
 ├── textfile/                  # node-exporter textfile collector output (git-ignored except .gitkeep)
 ├── serial-links/              # Stable serial path for the Pico MMU (default: symlink to the real device)
-├── docs/                      # Upgrade notes, Prusa Connect and virtual MMU setup, and VFA docs (klipper-mmu-upgrade.md, prusa-connect.md, virtual-mmu.md, vfa-diagnosis.md, vfa-log.md, print-rescue.md, print-rescue-incident-2026-11-07.md, print-rescue-p2-design.md, print-rescue-live-validation-2026-11-07.md, print-rescue-runbook.md, print-rescue-worker.md, print-rescue-handoff-2026-11-08.md)
+├── docs/                      # Upgrade notes, Prusa Connect and virtual MMU setup, and VFA docs (klipper-mmu-upgrade.md, prusa-connect.md, virtual-mmu.md, vfa-diagnosis.md, vfa-log.md, print-rescue.md, print-rescue-incident-2026-11-07.md, print-rescue-p2-design.md, print-rescue-live-validation-2026-11-07.md, print-rescue-runbook.md, print-rescue-worker.md, print-rescue-handoff-2026-11-08.md, pause-resume.md)
 ├── sim/                       # Virtual printer boot check (Dockerfile-sim, run.sh, check_ready.py, gen_sim_config.py, patches/)
 ├── docker-compose.yaml        # Docker Compose service definitions
 ├── config.ender3_v3_se        # Pre-configured firmware build config
@@ -226,6 +226,8 @@ All services are defined in `docker-compose.yaml` and managed via Docker Compose
 
 - **Pi hang protection**: `setup_services.sh` runs `scripts/enable-watchdog.sh`, which turns on the hardware watchdog through systemd (`RuntimeWatchdogSec=15`), so a hung Pi reboots itself. It does not help against a brown-out from a weak power supply: use a 5 V / 3 A supply and a good USB-C cable, and watch the `rpi_throttled_flag{flag="under_voltage_occurred"}` metric (see [docs/rpi-metrics.md](docs/rpi-metrics.md)). To enable it on an existing install without re-running setup: `sudo scripts/enable-watchdog.sh`.
 - **Slow start after a Pi boot**: Moonraker takes about 2-3 minutes to be ready after the Pi boots (the Pi has no RTC, so clocks are also wrong until time sync). Until then Traefik answers 404 / Bad Gateway; this is normal, wait before restarting anything.
+
+- **Pause and filament runout**: a paused print keeps its position through the idle timeout (motors stay on, only the hotend is switched off), and filament can be changed through the MMU before resuming. See [docs/pause-resume.md](docs/pause-resume.md).
 
 - **Starting without the Pico MMU (optional)**: an opt-in sidecar can back `[mcu PICO_MMU]` with a virtual MCU while the Pico is unplugged, and restart Klipper for you when it is plugged in or removed. Off by default. See [docs/virtual-mmu.md](docs/virtual-mmu.md).
 
