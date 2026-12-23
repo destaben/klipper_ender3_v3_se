@@ -51,5 +51,11 @@ print cannot be resumed safely, cancel it.
 `sim/smoke.py` checks, in the virtual printer, that the idle timeout keeps the homing
 state and sets `idle_state` while paused, that it switches the motors off when not
 paused, that a second `PAUSE` keeps the saved temperature, and that the cut refuses
-while paused with Z unhomed. Motion is not simulated, so the move back after a cut is
-only checked on the printer.
+while paused with Z unhomed. Motion is not simulated, so `sim/test_tip_form.py`
+renders `_SP_TIP_FORM` with Klipper's template setup and checks the move back after a
+cut instead: while paused it returns to where the cut started, at the hop height, and
+outside a pause to the position saved by `_SAVE_POS`.
+
+The full flow (runout pause, `SP_LOAD_LANE PURGE=200`, Resume) was tested on the
+printer on 2026-12-23 and resumed at the right place. That pause was shorter than the
+idle timeout and had no cut, so those two branches are covered only by the tests above.

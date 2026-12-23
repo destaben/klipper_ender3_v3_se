@@ -70,6 +70,13 @@ not simulated. The run also executes `sim/smoke.py`, which checks that the
 virtual-MMU guards refuse lane changes and that a paused print keeps its
 position (see `docs/pause-resume.md`). Docker on Fedora (SELinux) needs
 `--security-opt label=disable` on that `docker run` to read the mounted config.
+The same workflow renders macros with Klipper's Jinja setup in `sim/test_*.py`
+(for moves the sim cannot run); with the `klipper-sim` image built (add
+`--security-opt label=disable` on Fedora):
+```bash
+docker run --rm --entrypoint /opt/klippy-env/bin/python -v "$PWD:/repo:ro" -w /repo \
+  klipper-sim -m unittest discover -s sim -p 'test_*.py' -v
+```
 
 ### Watcher unit tests (if you touched `mmu-fallback/`)
 Runs `mmu-fallback/test_mmu_link.py` (also run by sim-boot in CI). Standard library only, no Docker needed:
