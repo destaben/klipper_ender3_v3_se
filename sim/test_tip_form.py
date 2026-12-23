@@ -92,14 +92,14 @@ def return_move(lines):
                 if line.startswith("SET_SERVO_ANGLE") and "ANGLE=90" in line]
     if not releases:
         raise AssertionError("no servo release found:\n" + "\n".join(lines))
-    target = {}
-    for line in lines[:releases[-1]]:
-        if line.startswith(("G0 ", "G1 ")) and re.search(r"\b[XYZ]-?[\d.]", line):
-            target.update(move_target(line))
-    if set(target) != {"X", "Y", "Z"}:
-        raise AssertionError("no XYZ move back found before the servo release:\n" + "\n".join(lines))
-    # The position the moves end at, before the servo release
-    return target
+    # Only the move back itself, so an axis it drops cannot be filled in by an
+    # earlier move (the Z hop ends at the same height the paused case expects)
+    moves = [move_target(line) for line in lines[:releases[-1]] if line.startswith(("G0 ", "G1 "))]
+    moves = [m for m in moves if m]
+    if not moves or set(moves[-1]) != {"X", "Y", "Z"}:
+        raise AssertionError("the last move before the servo release is not an XYZ move back:\n"
+                             + "\n".join(lines))
+    return moves[-1]
 
 
 class TipFormPausedTest(unittest.TestCase):

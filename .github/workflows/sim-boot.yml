@@ -30,7 +30,10 @@ jobs:
 
       - name: Unit-test macro rendering (sim/test_*.py)
         # Python 3.10 in the image exits 0 when discover finds no tests, so fail on that too
+        # The default run shell is "bash -e" without pipefail: without it a failing run
+        # piped into tee would pass the step
         run: |
+          set -o pipefail
           docker run --rm --entrypoint /opt/klippy-env/bin/python \
             -v "$PWD:/repo:ro" -w /repo \
             klipper-sim -m unittest discover -s sim -p 'test_*.py' -v 2>&1 | tee "$RUNNER_TEMP/sim-unit.log"
