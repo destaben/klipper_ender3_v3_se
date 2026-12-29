@@ -1,0 +1,36 @@
+name: MCU Firmware
+
+"on":
+  push:
+    branches: [main]
+    paths: &paths
+      - 'firmware/**'
+      - 'Dockerfile-*'
+      - 'sim/Dockerfile-sim'
+      - 'config.*'
+      - 'build_firmware.sh'
+      - '.dockerignore'
+      - '.github/workflows/firmware.yml'
+  pull_request:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+jobs:
+  firmware:
+    name: Tests and firmware build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -s firmware -v
+
+      - name: Build both firmwares (fails on a wrong interface)
+        run: docker build -f Dockerfile-firmware --output type=local,dest=fw-bundle .

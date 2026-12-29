@@ -1,0 +1,8 @@
+# Pico MMU (BTT EBB42 v1.2, STM32G0B1): no bootloader, 8 MHz crystal, USB on
+# PA11/PA12. Only the choices are listed; "make olddefconfig" fills in the rest.
+CONFIG_LOW_LEVEL_OPTIONS=y
+CONFIG_MACH_STM32=y
+CONFIG_MACH_STM32G0B1=y
+CONFIG_STM32_FLASH_START_0000=y
+CONFIG_STM32_CLOCK_REF_8M=y
+CONFIG_STM32_USB_PA11_PA12=y

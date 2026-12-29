@@ -1,0 +1,53 @@
+# Firmware bundle for both physical MCUs, plus the arm64 tools that flash them
+# from the Pi (see docs/firmware-update.md). Build it off the Pi:
+#   docker build -f Dockerfile-firmware --output type=local,dest=fw-bundle .
+# Everything is cross-compiled, so no arm64 emulation is needed.
+FROM debian:bookworm-slim AS builder
+
+# hadolint ignore=DL3008
+RUN dpkg --add-architecture arm64 && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends \
+      ca-certificates git make python3 gcc libc6-dev \
+      gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi \
+      gcc-aarch64-linux-gnu libc6-dev-arm64-cross && \
+    mkdir /debs && cd /debs && \
+    apt-get download dfu-util:arm64 uhubctl:arm64 libusb-1.0-0:arm64 && \
+    rm -rf /var/lib/apt/lists/*
+
+# Keep KLIPPER_COMMIT in sync with Dockerfile-klipper, Dockerfile-mmu-fallback,
+# sim/Dockerfile-sim and build_firmware.sh (scripts/test_firmware_build.py checks it).
+# ROLLBACK_COMMIT is what the main board ran before the 2026-12 update: its flash
+# cannot be read back, so this rebuild is its only rollback.
+ARG GITHUB_FORK_URL=https://github.com/0xD34D/klipper_ender3_v3_se.git
+ARG KLIPPER_COMMIT=7e61c1ccda2f2e8f6bd518997f3833319da03a20
+ARG ROLLBACK_COMMIT=cecc1bba1d8469253600f0d6c383549a8ac9b0aa
+# .git is kept: Klipper then stamps the commit into the firmware version.
+RUN for pair in "klipper $KLIPPER_COMMIT" "rollback $ROLLBACK_COMMIT"; do \
+      dir="/src/${pair%% *}"; \
+      git init -q "$dir" && \
+      git -C "$dir" fetch -q --depth 1 "$GITHUB_FORK_URL" "${pair#* }" && \
+      git -C "$dir" checkout -q FETCH_HEAD || exit 1; \
+    done
+
+COPY firmware /firmware
+COPY config.ender3_v3_se config.pico_mmu /configs/
+
+RUN /firmware/build.sh /src/klipper main /configs/config.ender3_v3_se /bundle/main && \
+    /firmware/build.sh /src/klipper mmu /configs/config.pico_mmu /bundle/mmu && \
+    /firmware/build.sh /src/rollback main /configs/config.ender3_v3_se /bundle/main-rollback
+
+# fatfs.so is the C helper of Klipper's SD card uploader. The klipper image has
+# no compiler, so it is built here with the flags Klipper itself uses.
+RUN mkdir -p /bundle/tools && \
+    aarch64-linux-gnu-gcc -Wall -g -O2 -shared -fPIC \
+      -I/src/klipper/lib/fatfs -o /bundle/tools/fatfs.so \
+      /src/klipper/lib/fatfs/ff.c /src/klipper/lib/fatfs/ffsystem.c \
+      /src/klipper/lib/fatfs/ffunicode.c \
+      /src/klipper/scripts/spi_flash/fatfs_api.c && \
+    for deb in /debs/*.deb; do dpkg-deb -x "$deb" /arm64 || exit 1; done && \
+    find /arm64 \( -name dfu-util -o -name uhubctl \) -type f -exec cp {} /bundle/tools/ \; && \
+    cp -L /arm64/usr/lib/aarch64-linux-gnu/libusb-1.0.so.0 /bundle/tools/
+
+FROM scratch
+COPY --from=builder /bundle /

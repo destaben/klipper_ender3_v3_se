@@ -37,11 +37,17 @@ else
     exit 1
 fi
 
+# The file lists only the choices; this fills in the rest for this Klipper commit.
+make olddefconfig
+
 # Compile firmware for Ender 3 V3 SE
 if ! make 2>&1 | tee build_log.txt; then
     echo "Error: Compilation failed. Check build_log.txt for details."
     exit 1
 fi
+
+# A firmware for the wrong interface compiles fine and cuts the board off.
+python3 ../firmware/check_dict.py main out/klipper.dict
 
 # Notify user
 FIRMWARE_FILE="out/klipper_$TIMESTAMP.bin"

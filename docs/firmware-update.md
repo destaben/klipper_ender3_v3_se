@@ -1,0 +1,95 @@
+# Updating the MCU firmware from the Pi
+
+Flashes the main board (STM32F103, serial) and the Pico MMU (EBB42, STM32G0B1, USB) from
+the Klipper commit the host image uses, with nobody at the printer. Background: #140.
+
+Nothing here heats, homes or moves an axis. It does switch the printer on and off, and
+it cuts the power of the Pi's four USB sockets.
+
+## Before a run
+
+- Printer idle, job queue empty, MMU plugged in.
+- A FAT32 SD card in the **main board** slot, **without any `.bin` in its root**.
+
+> **The bootloader flashes any `.bin` whose name differs from the last one, at every
+> power-on.** On 2026-12-29 a forgotten `klipperender.bin` replaced the running firmware
+> with a build from 2024 as soon as the printer was switched on. Take a used card out, or
+> clean it, before switching the printer on.
+
+## Run it
+
+Off the Pi (it has no internet access and 1 GB of RAM):
+
+```bash
+docker build -f Dockerfile-firmware --output type=local,dest=fw-bundle .
+tar cz fw-bundle firmware | ssh printer 'mkdir -p ~/fw-update && tar xz -m -C ~/fw-update'
+```
+
+On the Pi, detached, so that losing the connection does not interrupt a write:
+
+```bash
+cd ~/fw-update
+IMAGE=$(docker inspect klipper --format '{{.Config.Image}}')
+setsid nohup python3 firmware/flash_mcus.py preflight mmu stability mainboard final \
+  --image "$IMAGE" > out.log 2>&1 < /dev/null &
+tail -f out/run.log
+```
+
+| Phase | What it does | Passes when |
+|---|---|---|
+| `preflight` | Checks the bundle, saves the MMU memory file, stops Klipper, cuts USB power | The MMU leaves the bus and comes back |
+| `mmu` | DFU over USB, two reads of the old firmware, write, verify | The MMU reports the new version |
+| `stability` | 20 printer power-ons, counting USB errors | Klippy reaches `ready` with the real MMU |
+| `mainboard` | Saves and removes the card's `.bin` files, uploads, power cycle, 60 s wait | The board reports the new version |
+| `final` | 5 more power-ons, versions, temperatures, warnings | Both versions match the bundle |
+
+Each phase can be run on its own. A failed gate ends the run with the printer off and the
+containers started. Backups, the log and the card's files are in `~/fw-update/out`.
+
+## If something goes wrong
+
+First look at the last lines of `~/fw-update/out/run.log`. Do not repeat a phase blindly.
+
+### The run stopped, both boards answer
+
+Nothing to recover: the stack runs with old or mixed firmware, which Klipper supports.
+Fix the cause and run the failed phase again.
+
+### The MMU is not on the bus
+
+1. From the Pi: `uhubctl -l 1-1 -p 2 -a off`, wait 10 s, `-a on` (printer off; the tool is
+   in the bundle). Then `lsusb`.
+2. `1d50:614e` is Klipper: fine. `0483:df11` is DFU: run the `mmu` phase again. An
+   interrupted write ends here, because page 0 is written last.
+3. Neither: at the printer, hold **BOOT**, tap **RESET**, release **BOOT**. It must show as
+   `0483:df11`. Then run the `mmu` phase again.
+
+To put the old firmware back, with the MMU in DFU:
+`dfu-util -d ,0483:df11 -a 0 -s 0x08000000:leave -D out/mmu-backup.bin`
+
+Meanwhile the printer still prints in one colour with the virtual MMU
+(`docs/virtual-mmu.md`), if the filament path does not need the MMU motor.
+
+### Main board
+
+The bootloader is never written, so an SD card can always bring the board back.
+
+- **It answers with the old version:** the bootloader ignored the file. Run `mainboard` again.
+- **It does not answer:** switch the printer off, put the card in a computer (FAT32, 4096-byte
+  clusters), delete every `.bin`, copy **one** of these under a name never used before, put it
+  back in the main board slot, switch on and wait 60 s without touching the power:
+  1. `fw-bundle/main/klipper.bin`, the new firmware.
+  2. `fw-bundle/main-rollback/klipper.bin`, rebuilt from the commit it ran before (`cecc1bba`).
+  3. The `.bin` saved in `out/card/`. The 2024 `klipperender.bin` is known to boot on this board.
+- **"a partial .bin may be on the card":** do **not** switch the printer off or on with the card
+  in. Take the card out first; the firmware in the board is intact.
+
+### The Pi hangs or reboots
+
+The watchdog restarts it within about 15 s and the containers start by themselves. The run does
+not continue: check the log. An MMU write that was cut shows up in DFU, see above.
+
+### Klipper does not reach `ready`
+
+`docker logs --since 5m klipper | grep -v Stats | tail -40`. If it names the MMU, use the MMU
+section; if it names `mcu`, the main board one. The configuration is not changed by a run.
