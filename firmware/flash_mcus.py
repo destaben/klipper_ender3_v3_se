@@ -174,7 +174,8 @@ class Machine:
             raise Stop("refusing to touch the printer: " + reason)
 
     def power(self, action):
-        self.guard()
+        if action == "on" or not self.klipper_stopped:  # with Klipper stopped, off is always safe
+            self.guard()
         path = f"/machine/device_power/device?device=printer&action={action}"
         if self.api(path, "POST")["printer"] != action:
             raise Stop(f"the plug did not switch {action}")
@@ -199,20 +200,21 @@ class Machine:
         return False
 
     def reconnect_usb(self):
-        """Switch the Pi's whole USB hub off for 30 s and on again (printer off first).
+        """Switch the Pi's USB root port off for 30 s and on again (printer off first).
 
-        After an "error -71" the MMU keeps running but cannot be enumerated. Switching
-        off only its port did not clear that; the whole hub did (2026-12-29). It does NOT
-        power-cycle the MMU, which keeps its uptime.
+        After an "error -71" the MMU keeps running but cannot be enumerated. Its own port
+        off did not clear that; the hub off did for the MMU, but then the main board got
+        the same error, and only the root port cleared it (2026-12-29). None of them
+        power-cycles the MMU, which keeps its uptime.
         """
         self.power("off")
         time.sleep(3)
-        command = ("/fw/fw-bundle/tools/uhubctl", "-l", "1-1", "-p", "1,2,3,4", "-a")
+        command = ("/fw/fw-bundle/tools/uhubctl", "-l", "1", "-p", "1", "-a")
         self.tool(*command, "off", check=False)
         time.sleep(30)
         gone = not {MMU_USB, DFU_USB} & set(usb_ids())
         self.tool(*command, "on", check=False)
-        self.say(f"USB hub switched off for 30 s; MMU left the bus: {gone}")
+        self.say(f"USB root port switched off for 30 s; MMU left the bus: {gone}")
 
     def start_firmware(self):
         """Leave DFU and jump to the firmware. dfu-util reports an error when the device goes away."""
@@ -282,6 +284,7 @@ def target(m, board):
 
 
 def check_bundle(m):
+    m.run("sh", "-c", 'cd "$1" && sha256sum -c --quiet SHA256SUMS', "sh", m.bundle("tools"))  # they run as root
     for folder, board in (("main", "main"), ("mmu", "mmu"), ("main-rollback", "main")):
         m.run("sh", "-c", 'cd "$1" && sha256sum -c --quiet SHA256SUMS', "sh", m.bundle(folder))
         with open(m.bundle(folder, "klipper.dict"), encoding="utf-8") as f:

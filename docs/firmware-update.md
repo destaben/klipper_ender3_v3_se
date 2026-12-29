@@ -4,17 +4,18 @@ Flashes the main board (STM32F103, serial) and the Pico MMU (EBB42, STM32G0B1, U
 the Klipper commit the host image uses, with nobody at the printer. Background: #140.
 
 Nothing here heats, homes or moves an axis. It does switch the printer on and off, and
-it switches the Pi's USB hub off for 30 s, which disconnects the MMU and the printer.
+it switches the Pi's USB root port off for 30 s, which disconnects the MMU and the printer.
 
 > **The Pi cannot power-cycle the MMU.** On 2026-12-29 it kept its uptime (48 h) with its USB
-> port, the whole hub and the root port switched off, and with the printer off. Switching the hub off
+> port, the whole hub and the root port switched off, and with the printer off. Switching USB off
 > only makes the Pi enumerate it again. If the MMU hangs, someone has to press its RESET.
 
 ## Before a run
 
 - Printer idle, job queue empty, MMU plugged in, and the `mmu-fallback` profile enabled (`docs/virtual-mmu.md`).
 - No pending `shutdown_after_save` flag: it would switch the printer off in the middle of a run.
-- A FAT32 SD card in the **main board** slot, **without any `.bin` in its root**.
+- A FAT32 SD card in the **main board** slot, **without any `.bin` in its root**
+  (`--card-checked` says you looked; one the board already flashed is harmless, but hard to tell apart).
 
 > **The bootloader flashes any `.bin` whose name differs from the last one, at every
 > power-on.** On 2026-12-29 a forgotten `klipperender.bin` replaced the running firmware
@@ -42,9 +43,9 @@ tail -f out/run.log
 
 | Phase | What it does | Passes when |
 |---|---|---|
-| `preflight` | Checks the bundle, saves the MMU memory file, stops Klipper, switches the USB hub off and on | The MMU leaves the bus and comes back |
+| `preflight` | Checks the bundle, saves the MMU memory file, stops Klipper, switches USB off and on | The MMU is on the bus afterwards |
 | `mmu` | DFU over USB, two reads of the old firmware, write, verify | The MMU reports the new version. If not, the run writes the backup back once and stops |
-| `stability` | 20 printer power-ons, counting USB errors | The MMU works, and comes back after any loss. The count is a result to read, not a gate |
+| `stability` | 20 printer power-ons, counting USB errors | At least one power-on is good, and the MMU comes back after any loss. The count is a result to read |
 | `mainboard` | Saves and removes the card's `.bin` files, uploads, power cycle, 60 s wait | The board reports the new version |
 | `final` | 5 more power-ons, versions, temperatures, warnings | Both versions match the bundle and all 5 are good |
 
@@ -61,21 +62,29 @@ First look at the last lines of `~/fw-update/out/run.log`. Do not repeat a phase
 Nothing to recover: the stack runs with old or mixed firmware, which Klipper supports.
 Fix the cause and run the failed phase again.
 
-### The MMU is not on the bus
+### The MMU or the main board is not on the bus
 
 After `device descriptor read/64, error -71` the MMU is still running: on 2026-12-29 its uptime
-showed no hang, and the new firmware did not prevent the fault. Switching off its own port did
-not help; switching off the whole hub (`1-1`, all ports, 30 s) did, with no one at the printer.
+showed no hang, and the new firmware did not prevent the fault. The main board's
+CH340 got the same error on another port, so the fault is on the Pi's side of the bus.
+
+| Switched off for 30 s | MMU | Main board |
+|---|---|---|
+| Its own port | not recovered | - |
+| Hub `1-1`, all ports | recovered, 4 of 4 | not recovered |
+| Root port (`uhubctl -l 1 -p 1`) | not tried on this fault | recovered, 1 of 1 |
+
+The run uses the root port, which resets everything below it.
 
 1. From the Pi, with the printer off, run `firmware/flash_mcus.py preflight --image "$IMAGE"`: it
-   switches the whole hub off and on. Then `lsusb`.
+   switches the root port off and on. Then `lsusb`.
 2. `1d50:614e` is Klipper: fine. `0483:df11` is DFU: run the `mmu` phase again. An
    interrupted write ends here, because page 0 is written last.
 3. Neither: at the printer, hold **BOOT**, tap **RESET**, release **BOOT**. It must show as
    `0483:df11`. Then run the `mmu` phase again.
 
 To put the old firmware back: `firmware/flash_mcus.py restore-mmu --image "$IMAGE"`. It writes
-`out/mmu-backup.bin`, which later runs never overwrite, with page 0 last.
+back `out/mmu-backup.bin`, which the first `mmu` run saves and later ones never overwrite.
 
 Meanwhile the printer still prints in one colour with the virtual MMU
 (`docs/virtual-mmu.md`), if the filament path does not need the MMU motor.
@@ -84,12 +93,14 @@ Meanwhile the printer still prints in one colour with the virtual MMU
 
 The bootloader is never written, so an SD card can always bring the board back.
 
-- **It answers with the old version:** the bootloader ignored the file. Run `mainboard` again.
+- **It answers with the old version:** the bootloader ignored the file. Run
+  `firmware/flash_mcus.py mainboard --card-checked --image "$IMAGE"` again.
 - **It does not answer:** switch the printer off, put the card in a computer (FAT32, 4096-byte
   clusters), delete every `.bin`, copy **one** of these under a name never used before, put it
   back in the main board slot, switch on and wait 60 s without touching the power:
   1. `fw-bundle/main/klipper.bin`, the new firmware.
-  2. `fw-bundle/main-rollback/klipper.bin`, rebuilt from the commit it ran before (`cecc1bba`).
+  2. `fw-bundle/main-rollback/klipper.bin`, the commit it ran before
+     (`cecc1bba`) built with the current config: not byte for byte the old firmware.
   3. The `.bin` saved in `out/card/`. The 2024 `klipperender.bin` is known to boot on this board.
 - **"a partial .bin may be on the card":** do **not** switch the printer off or on with the card
   in. Take the card out first; the firmware in the board is intact.

@@ -13,7 +13,7 @@ WORKDIR /src
 
 # Clone Klipper from 0xD34D/klipper_ender3_v3_se, pinned to a fixed commit
 # (upstream Klipper as of 2026-08-13 plus the fork's prtouch support). Keep
-# this in sync with sim/Dockerfile-sim and build_firmware.sh.
+# this in sync with the other pins that firmware/test_firmware.py lists.
 ARG GITHUB_FORK_URL=https://github.com/0xD34D/klipper_ender3_v3_se.git
 ARG KLIPPER_COMMIT=7e61c1ccda2f2e8f6bd518997f3833319da03a20
 RUN git init -q klipper && \

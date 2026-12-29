@@ -174,6 +174,20 @@ class Interruption(unittest.TestCase):
                 fm.main([phase, "--image", "x"])
 
 
+class PowerGuard(unittest.TestCase):
+    def test_a_queued_job_does_not_block_the_final_power_off(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = fm.Machine(d, "image")
+            m.guard = mock.Mock(side_effect=fm.Stop("1 job(s) queued"))
+            m.api = lambda path, _method: {"printer": path.rsplit("=", 1)[1]}
+            with self.assertRaises(fm.Stop):
+                m.power("off")  # Klipper running: something may be printing
+            m.klipper_stopped = True
+            m.power("off")
+            with self.assertRaises(fm.Stop):
+                m.power("on")
+
+
 class Containers(unittest.TestCase):
     def test_partial_stop_is_still_undone(self):
         with tempfile.TemporaryDirectory() as d:

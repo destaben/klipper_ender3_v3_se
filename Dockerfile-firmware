@@ -47,7 +47,8 @@ RUN mkdir -p /bundle/tools && \
       /src/klipper/scripts/spi_flash/fatfs_api.c && \
     for deb in /debs/*.deb; do dpkg-deb -x "$deb" /arm64 || exit 1; done && \
     find /arm64 \( -name dfu-util -o -name uhubctl \) -type f -exec cp {} /bundle/tools/ \; && \
-    cp -L /arm64/usr/lib/aarch64-linux-gnu/libusb-1.0.so.0 /bundle/tools/
+    cp -L /arm64/usr/lib/aarch64-linux-gnu/libusb-1.0.so.0 /bundle/tools/ && \
+    cd /bundle/tools && sha256sum dfu-util fatfs.so libusb-1.0.so.0 uhubctl > SHA256SUMS
 
 FROM scratch
 COPY --from=builder /bundle /

@@ -202,7 +202,7 @@ All services are defined in `docker-compose.yaml` and managed via Docker Compose
 ├── scripts/                   # rpi-metrics.sh (Pi health metrics for node-exporter), install-rpi-cron.sh, klipper-wait-mmu.sh (klipper start wait for the MMU links) and unit tests; see docs/rpi-metrics.md and docs/virtual-mmu.md
 ├── textfile/                  # node-exporter textfile collector output (git-ignored except .gitkeep)
 ├── serial-links/              # Stable serial path for the Pico MMU (default: symlink to the real device)
-├── docs/                      # Upgrade notes, Prusa Connect and virtual MMU setup, and VFA docs (klipper-mmu-upgrade.md, prusa-connect.md, virtual-mmu.md, vfa-diagnosis.md, vfa-log.md, print-rescue.md, print-rescue-incident-2026-11-07.md, print-rescue-p2-design.md, print-rescue-live-validation-2026-11-07.md, print-rescue-runbook.md, print-rescue-worker.md, print-rescue-handoff-2026-11-08.md, pause-resume.md)
+├── docs/                      # Upgrade notes, Prusa Connect and virtual MMU setup, and VFA docs (klipper-mmu-upgrade.md, firmware-update.md, prusa-connect.md, virtual-mmu.md, vfa-diagnosis.md, vfa-log.md, print-rescue.md, print-rescue-incident-2026-11-07.md, print-rescue-p2-design.md, print-rescue-live-validation-2026-11-07.md, print-rescue-runbook.md, print-rescue-worker.md, print-rescue-handoff-2026-11-08.md, pause-resume.md)
 ├── sim/                       # Virtual printer boot check (Dockerfile-sim, run.sh, check_ready.py, gen_sim_config.py, patches/), macro smoke checks (smoke.py) and macro rendering tests (test_tip_form.py)
 ├── docker-compose.yaml        # Docker Compose service definitions
 ├── config.ender3_v3_se        # Firmware build choices for the main board
@@ -263,7 +263,7 @@ The configuration references a lis2dw accelerometer. If you don't have one, make
 
 **Q: The screen froze after flashing. What do I do?**
 
-Wait a few minutes for the firmware to finish flashing. If the screen remains frozen, power-cycle the printer and try again. Make sure the firmware filename on the SD card is different from the last one that was flashed, and that it is the only `.bin` on the card.
+Wait a few minutes for the firmware to finish flashing. If the screen remains frozen, power-cycle the printer and try again (not if a copy to the card was cut short: see "Main board" in [`docs/firmware-update.md`](docs/firmware-update.md)). Make sure the firmware filename on the SD card is different from the last one that was flashed, and that it is the only `.bin` on the card.
 
 **Q: How do I update the services?**
 
