@@ -39,12 +39,13 @@ tail -f out/run.log
 |---|---|---|
 | `preflight` | Checks the bundle, saves the MMU memory file, stops Klipper, cuts USB power | The MMU leaves the bus and comes back |
 | `mmu` | DFU over USB, two reads of the old firmware, write, verify | The MMU reports the new version |
-| `stability` | 20 printer power-ons, counting USB errors | Klippy reaches `ready` with the real MMU |
+| `stability` | 20 printer power-ons, counting USB errors | The MMU works, and comes back after any loss. The count is a result to read, not a gate |
 | `mainboard` | Saves and removes the card's `.bin` files, uploads, power cycle, 60 s wait | The board reports the new version |
-| `final` | 5 more power-ons, versions, temperatures, warnings | Both versions match the bundle |
+| `final` | 5 more power-ons, versions, temperatures, warnings | Both versions match the bundle and all 5 are good |
 
 Each phase can be run on its own. A failed gate ends the run with the printer off and the
-containers started. Backups, the log and the card's files are in `~/fw-update/out`.
+containers started, with one exception: if a partial `.bin` may be on the card, the printer
+stays **on** and must not be power-cycled (see "Main board" below). Backups, the log and the card's files are in `~/fw-update/out`.
 
 ## If something goes wrong
 
@@ -86,8 +87,8 @@ The bootloader is never written, so an SD card can always bring the board back.
 
 ### The Pi hangs or reboots
 
-The watchdog restarts it within about 15 s and the containers start by themselves. The run does
-not continue: check the log. An MMU write that was cut shows up in DFU, see above.
+The watchdog restarts it within about 15 s. The run does not continue, and Docker does not start
+containers that the run had stopped: check the log, then `docker start mmu-fallback klipper`. An MMU write that was cut shows up in DFU, see above.
 
 ### Klipper does not reach `ready`
 

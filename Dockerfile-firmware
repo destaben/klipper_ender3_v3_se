@@ -16,7 +16,7 @@ RUN dpkg --add-architecture arm64 && \
     rm -rf /var/lib/apt/lists/*
 
 # Keep KLIPPER_COMMIT in sync with Dockerfile-klipper, Dockerfile-mmu-fallback,
-# sim/Dockerfile-sim and build_firmware.sh (scripts/test_firmware_build.py checks it).
+# sim/Dockerfile-sim and build_firmware.sh (firmware/test_firmware.py checks it).
 # ROLLBACK_COMMIT is what the main board ran before the 2026-12 update: its flash
 # cannot be read back, so this rebuild is its only rollback.
 ARG GITHUB_FORK_URL=https://github.com/0xD34D/klipper_ender3_v3_se.git

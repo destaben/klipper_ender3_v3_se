@@ -16,6 +16,7 @@ import glob
 import json
 import os
 import re
+import signal
 import struct
 import subprocess
 import sys
@@ -172,10 +173,11 @@ class Machine:
     def containers(self, action):
         if action == "stop":
             self.guard()
+            self.klipper_stopped = True  # first: a partial stop must still be undone
             self.run("docker", "stop", "-t", "15", *CONTAINERS)
         else:
             self.run("docker", "start", *CONTAINERS)
-        self.klipper_stopped = action == "stop"
+            self.klipper_stopped = False
 
     # USB
     def wait_usb(self, usb_id, seconds, other_than=()):
@@ -277,7 +279,12 @@ def preflight(m):
 
 
 def mmu_version(m):
-    return m.sd("version", glob.glob(MMU_GLOB)[0], "stm32g0b1xx")["version"]
+    """What the MMU reports, or None if it cannot be asked."""
+    try:
+        return m.sd("version", glob.glob(MMU_GLOB)[0], "stm32g0b1xx")["version"]
+    except (Stop, IndexError, subprocess.TimeoutExpired) as e:
+        m.say(f"no version from the MMU: {e}")
+        return None
 
 
 def mmu(m):
@@ -368,6 +375,10 @@ def power_cycles(m, count):
 
 
 def stability(m):
+    """Measures; it only blocks if the MMU never works or cannot be recovered.
+
+    A USB error here does not undo the update: the count is the result (#136).
+    """
     m.containers("start")
     time.sleep(20)
     results = power_cycles(m, m.cycles)
@@ -435,7 +446,13 @@ def final(m):
           f"warnings {s['configfile'].get('warnings')}")
     if (got["mcu"], got["mmu"]) != (target(m, "main"), target(m, "mmu")):
         raise Stop("the versions do not match the bundle")
-    m.say(f"FINAL OK, {sum(results)}/5 power-ons good")
+    if not all(results):
+        raise Stop(f"both boards run the new firmware, but only {sum(results)}/5 power-ons were good")
+    m.say("FINAL OK, 5/5 power-ons good")
+
+
+def on_signal(number, _frame):
+    raise Stop(f"signal {number}")
 
 
 def main(argv=None):
@@ -455,6 +472,8 @@ def main(argv=None):
         return 2
     state = os.path.join(m.out, "state.json")
     code, phase = 0, None
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, on_signal)
     try:
         for phase in args.phases:
             m.say(f"=== {phase}")

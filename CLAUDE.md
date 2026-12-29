@@ -32,6 +32,7 @@ docker run --rm -i hadolint/hadolint hadolint --failure-threshold error - < Dock
 docker run --rm -i hadolint/hadolint hadolint --failure-threshold error - < Dockerfile-moonraker
 docker run --rm -i hadolint/hadolint hadolint --failure-threshold error - < Dockerfile-klipper-connect
 docker run --rm -i hadolint/hadolint hadolint --failure-threshold error - < Dockerfile-mmu-fallback
+docker run --rm -i hadolint/hadolint hadolint --failure-threshold error - < Dockerfile-firmware
 docker run --rm -i hadolint/hadolint hadolint --failure-threshold error - < sim/Dockerfile-sim
 ```
 

@@ -122,6 +122,48 @@ class MmuFlash(unittest.TestCase):
                 fm.write_plan(image)
 
 
+class MmuRestore(unittest.TestCase):
+    def run_mmu(self, version):
+        """The mmu phase with a backup already taken and a board that reports `version`."""
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(fm.glob, "glob", return_value=["/dev/mmu"]), \
+                mock.patch.object(fm, "usb_ids", return_value={fm.DFU_USB: [1]}), \
+                mock.patch.object(fm, "enter_dfu"), mock.patch.object(fm, "target", return_value="new"), \
+                mock.patch.object(fm, "flash_mmu") as flash:
+            for name, data in (("klipper.bin", b"NEW"), ("mmu-backup.bin", b"OLD")):
+                with open(os.path.join(d, name), "wb") as f:
+                    f.write(data)
+            m = FakeMachine(d, {"version": [version]})
+            m.bundle = lambda *parts: os.path.join(d, parts[-1])
+            m.cut_usb = lambda: True
+            m.wait_usb = lambda *_args: True
+            try:
+                fm.mmu(m)
+                error = None
+            except fm.Stop as e:
+                error = str(e)
+        return error, [call.args[1] for call in flash.call_args_list]
+
+    def test_new_version_is_kept(self):
+        self.assertEqual(self.run_mmu({"version": "new"}), (None, [b"NEW"]))
+
+    def test_wrong_or_missing_version_restores_the_backup(self):
+        for answer in ({"version": "old"}, fm.Stop("no port"), subprocess.TimeoutExpired("x", 1)):
+            error, flashed = self.run_mmu(answer)
+            self.assertEqual(flashed, [b"NEW", b"OLD"])
+            self.assertIn("backup restored", error)
+
+
+class Containers(unittest.TestCase):
+    def test_partial_stop_is_still_undone(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = fm.Machine(d, "image")
+            m.guard = lambda: None
+            m.run = mock.Mock(side_effect=fm.Stop("mmu-fallback would not stop"))
+            with self.assertRaises(fm.Stop):
+                m.containers("stop")
+            self.assertTrue(m.klipper_stopped)
+
+
 class FakeMachine:
     def __init__(self, directory, answers):
         self.out, self.answers, self.calls = directory, answers, []
