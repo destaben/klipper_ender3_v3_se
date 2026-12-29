@@ -114,12 +114,22 @@ gave up on it. Install it in the crontab of a user in the `docker` and `adm` gro
 * * * * * python3 $HOME/klipper_ender3_v3_se/firmware/usb_recover.py >> $HOME/fw-update/usb_recover.log 2>&1
 ```
 
-It needs `~/fw-update/fw-bundle` (see "Run it"). It acts only with no job queued, no heater
-target and no print running or paused. With the printer on it also waits until no finished
-print is pending its automatic power-off. It never switches the printer. It tries once per
-failure and at most 3 times an hour, restarts Klipper, and does nothing if Klipper is stopped
-or the default route goes through USB (Ethernet on a Pi 3B+). `--force` runs the switch by
-hand with the same safety checks.
+It needs `~/fw-update/fw-bundle` (see "Run it"). It stops `klipper` and `mmu-fallback`, switches
+the port and starts them again. It never switches the printer. It tries once per failure and at
+most 3 times an hour.
+
+It does nothing while any of these is true:
+
+- a job is queued, a heater has a target, or a print is running or paused;
+- the printer is on and the print state is not `standby` (a finished, cancelled or failed print
+  may still have its automatic power-off pending), or the hotend is above 50 C;
+- the print state cannot be read although Klippy is not down;
+- `klipper` is stopped, or the default route goes through USB (Ethernet on a Pi 3B+);
+- `flash_mcus.py` is running (they share `out/lock`; it exits without a message).
+
+With Klippy down (`error`, `shutdown`) there is no print state to read, and it does act: that is
+how an MMU missing at start looks. `--force` skips the detection, not these checks or the limit.
+If a run dies half way, the next one switches the port on and starts the containers.
 
 ### The Pi hangs or reboots
 

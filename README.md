@@ -208,7 +208,7 @@ All services are defined in `docker-compose.yaml` and managed via Docker Compose
 ├── config.ender3_v3_se        # Firmware build choices for the main board
 ├── config.pico_mmu            # Firmware build choices for the Pico MMU
 ├── Dockerfile-firmware        # Builds both firmwares and the flashing tools for the Pi
-├── firmware/                  # Interface check, SD card tool, unattended flashing run and unit tests; see docs/firmware-update.md
+├── firmware/                  # Interface check, SD card tool, unattended flashing run, USB recovery cron script and unit tests; see docs/firmware-update.md
 ├── build_firmware.sh          # Script to build Klipper firmware
 ├── setup_services.sh          # Script to install Docker and start services
 ├── set_static_wifi.sh         # Script to set a static WiFi IP

@@ -4,16 +4,17 @@
 Usage: usb_recover.py [--dir DIR] [--image IMAGE] [--force]
 
 Run it from cron every minute. It acts when the MMU or the main board is missing and
-the kernel gave up enumerating it ("unable to enumerate USB device"): it stops Klipper,
-switches the Pi's USB root port off for 30 s and on again, and starts Klipper. It never
-switches the printer on or off and never heats or moves. --force skips the detection, not
-the safety checks. DIR holds fw-bundle/ (for uhubctl), as for flash_mcus.py.
+the kernel gave up enumerating it ("unable to enumerate USB device"): it stops Klipper and
+mmu-fallback, switches the Pi's USB root port off for 30 s and on again, and starts them. It
+never switches the printer on or off and never heats or moves. --force skips the detection,
+not the safety checks or the hourly limit. DIR holds fw-bundle/ (for uhubctl), as for flash_mcus.py.
 """
 import argparse
 import fcntl
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -27,7 +28,8 @@ SETTLE = 60  # seconds: let the kernel finish its own retries
 PER_HOUR = 3
 HOT = 50  # C
 LINE = re.compile(r"^(\d+\.\d+) \S+ kernel: usb (\d+-[\d.]+?)(?:-port(\d+))?: (.*)$")
-CYCLE = ("U=/fw/fw-bundle/tools/uhubctl; $U -l 1 -p 1 -a off; sleep 30; $U -l 1 -p 1 -a on")
+ON = "/fw/fw-bundle/tools/uhubctl -l 1 -p 1 -a on"
+CYCLE = f"/fw/fw-bundle/tools/uhubctl -l 1 -p 1 -a off; sleep 30; {ON}"
 
 
 def stuck_ports(lines):
@@ -50,8 +52,11 @@ def due(stuck, attempts, now):
     if not stuck:
         return False
     newest = max(stuck.values())
-    return (newest > max(attempts, default=0) and now - newest >= SETTLE
-            and len([t for t in attempts if now - t < 3600]) < PER_HOUR)
+    return newest > max(attempts, default=0) and now - newest >= SETTLE and within_limit(attempts, now)
+
+
+def within_limit(attempts, now):
+    return len([t for t in attempts if now - t < 3600]) < PER_HOUR
 
 
 def blocked_reason(plug_on, print_state, queued, targets, hotend):
@@ -91,9 +96,23 @@ def network_on_usb(routes="/proc/net/route", net="/sys/class/net"):
     return any("/usb" in os.path.realpath(os.path.join(net, n, "device")) for n in names)
 
 
-def cycle(m):
-    m.run("sh", "-c", 'cd "$1" && sha256sum -c --quiet SHA256SUMS', "sh", m.bundle("tools"))  # run as root
-    m.tool("sh", "-c", CYCLE, timeout=90)
+def uhubctl(m, script):
+    m.run("sh", "-c", 'cd "$1" && sha256sum -c --quiet SHA256SUMS', "sh", m.bundle("tools"))  # not corrupted
+    m.tool("sh", "-c", script, timeout=90)
+
+
+def klipper_running(m):
+    return "true" in m.run("docker", "inspect", "-f", "{{.State.Running}}", "klipper")
+
+
+def restore(m, state):
+    """Undo what a run that died half way left: the port off, the containers stopped."""
+    try:
+        uhubctl(m, ON)  # switching on interrupts nothing
+    finally:
+        m.run("docker", "start", *fm.CONTAINERS)
+    state.data.pop("stopped", None)
+    state.save()
 
 
 class State:
@@ -119,33 +138,42 @@ class State:
 
 def recover(m, force=False):
     state = State(m)
-    if not os.path.exists(ROOT_HUB):  # left off by an interrupted run
-        m.say("usb-recover: the USB hub is missing, switching the root port on")
-        cycle(m)
+    if state.data.get("stopped"):
+        m.say("usb-recover: an earlier run did not finish, restoring the port and the containers")
+        restore(m, state)
+        return 0
+    if not os.path.exists(ROOT_HUB):
+        state.note(m, "the USB hub is missing, switching the root port on")
+        uhubctl(m, ON)  # never off here: nothing has been checked
         return 0
     present = fm.usb_ids()
+    attempts = state.data.get("attempts", [])
     if not force:
         if MAIN_USB in present and {fm.MMU_USB, fm.DFU_USB} & set(present):
             return 0
         lines = m.run("journalctl", "-k", "-b", "--no-pager", "-o", "short-unix").splitlines()
-        attempts = state.data.get("attempts", [])
         if not due(stuck_ports(lines), attempts, time.time()):
             return 0
-    if "true" not in m.run("docker", "inspect", "-f", "{{.State.Running}}", "klipper"):
+    elif not within_limit(attempts, time.time()):
+        state.note(m, f"already tried {PER_HOUR} times in the last hour")
+        return 0
+    if not klipper_running(m):
         state.note(m, "klipper is stopped on purpose: nothing done")
         return 0
     reason = "the network goes through USB" if network_on_usb() else printer_blocked(m)
     if reason:
         state.note(m, "a board is off the bus, not touching it: " + reason)
         return 0
-    state.data = {"attempts": [t for t in state.data.get("attempts", []) if time.time() - t < 3600] + [time.time()]}
+    state.data = {"attempts": [t for t in attempts if time.time() - t < 3600] + [time.time()], "stopped": True}
     state.save()
     m.say("usb-recover: switching the USB root port off for 30 s")
     try:
         m.run("docker", "stop", "-t", "15", *fm.CONTAINERS)
-        cycle(m)
+        uhubctl(m, CYCLE)
     finally:
-        m.run("docker", "start", *fm.CONTAINERS)
+        for number in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(number, signal.SIG_IGN)  # nothing may cut the restore
+        restore(m, state)
     back = m.wait_usb(fm.MMU_USB, 20)
     m.say(f"usb-recover: MMU on the bus: {back}, main board: {MAIN_USB in fm.usb_ids()}")
     return 0 if back else 1
@@ -163,6 +191,8 @@ def main(argv=None):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         return 0
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, fm.on_signal)
     try:
         m.image = m.image or m.run("docker", "inspect", "-f", "{{.Config.Image}}", "klipper").strip()
         return recover(m, args.force)

@@ -109,7 +109,7 @@ Both physical MCUs can be flashed from the Pi, unattended: follow `docs/firmware
 
 ## A board missing from USB
 
-`firmware/usb_recover.py` runs from cron on the Pi and restarts Klipper after switching the USB root port off and on, only while idle. Check `~/fw-update/usb_recover.log` before diagnosing an unexpected Klipper restart. See "Doing it automatically" in `docs/firmware-update.md`.
+Once its crontab line is installed (it is not by any setup script), `firmware/usb_recover.py` restarts Klipper after switching the USB root port off and on, only while idle. Check `~/fw-update/usb_recover.log` before diagnosing an unexpected Klipper restart. See "Doing it automatically" in `docs/firmware-update.md`.
 
 ## Logs and diagnosis
 

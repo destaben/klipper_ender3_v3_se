@@ -1,5 +1,7 @@
 """Unit tests for usb_recover.py. No hardware, Docker or network."""
+import fcntl
 import os
+import signal
 import sys
 import tempfile
 import unittest
@@ -49,10 +51,19 @@ class Guard(unittest.TestCase):
 
 
 class Recover(unittest.TestCase):
-    def run_recover(self, blocked=None, present=None, klipper="true\n", force=False, cycle_error=None):
+    def setUp(self):
+        for number in (signal.SIGTERM, signal.SIGINT):
+            self.addCleanup(signal.signal, number, signal.getsignal(number))
+
+    def run_recover(self, blocked=None, present=None, klipper="true\n", force=False, cycle_error=None,
+                    hub=True, state=None):
         with tempfile.TemporaryDirectory() as d:
             m = fm.Machine(d, "image")
             calls = []
+            if state:
+                seeded = ur.State(m)
+                seeded.data = state
+                seeded.save()
 
             def run(*cmd, **_kwargs):
                 calls.append(" ".join(cmd[:2]))
@@ -61,16 +72,17 @@ class Recover(unittest.TestCase):
                 return klipper if cmd[:2] == ("docker", "inspect") else ""
 
             m.run, m.wait_usb = run, lambda *_args: True
-            with mock.patch.object(ur, "cycle", side_effect=cycle_error) as cycle, \
+            with mock.patch.object(ur, "uhubctl", side_effect=cycle_error) as hubctl, \
                     mock.patch.object(ur, "printer_blocked", return_value=blocked), \
                     mock.patch.object(ur, "network_on_usb", return_value=False), \
-                    mock.patch.object(ur.os.path, "exists", return_value=True), \
+                    mock.patch.object(ur.os.path, "exists", return_value=hub), \
                     mock.patch.object(fm, "usb_ids", return_value=present or {}):
                 try:
                     ur.recover(m, force)
                 except fm.Stop:
                     pass
-        return calls, cycle.call_count
+            self.scripts = [call.args[1] for call in hubctl.call_args_list]
+        return calls, self.scripts.count(ur.CYCLE)
 
     def test_stuck_board_is_recovered(self):
         calls, cycles = self.run_recover()
@@ -87,8 +99,48 @@ class Recover(unittest.TestCase):
             self.assertNotIn("docker stop", calls)
 
     def test_klipper_is_started_again_if_the_switch_fails(self):
-        calls, _ = self.run_recover(cycle_error=fm.Stop("no uhubctl"))
+        calls, _ = self.run_recover(cycle_error=[fm.Stop("signal 15"), None])
         self.assertIn("docker start", calls)
+        self.assertEqual(self.scripts, [ur.CYCLE, ur.ON])
+
+    def test_a_missing_hub_is_only_switched_on(self):
+        calls, cycles = self.run_recover(hub=False, blocked="printing")
+        self.assertEqual((cycles, self.scripts), (0, [ur.ON]))
+        self.assertNotIn("docker stop", calls)
+
+    def test_a_run_that_died_half_way_is_undone(self):
+        calls, cycles = self.run_recover(state={"stopped": True}, klipper="false\n")
+        self.assertEqual((cycles, self.scripts), (0, [ur.ON]))
+        self.assertIn("docker start", calls)
+
+    def test_force_keeps_the_hourly_limit(self):
+        now = ur.time.time()
+        self.assertEqual(self.run_recover(force=True, state={"attempts": [now - 3, now - 2, now - 1]})[1], 0)
+
+
+class Fallback(unittest.TestCase):
+    def blocked(self, plug, klippy):
+        def api(path, *_args):
+            if "device_power" in path:
+                return {"printer": plug}
+            return {"queued_jobs": []} if "job_queue" in path else {"klippy_state": klippy}
+
+        m = mock.Mock(api=api, objects=mock.Mock(side_effect=KeyError("extruder")))
+        return ur.printer_blocked(m)
+
+    def test_klippy_down_is_recoverable_and_anything_else_is_not(self):
+        self.assertIsNone(self.blocked("on", "error"))  # the usual case: the MMU is missing at start
+        self.assertTrue(self.blocked("on", "ready"))
+
+
+class Lock(unittest.TestCase):
+    def test_does_nothing_while_a_flash_run_holds_the_lock(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(ur, "recover") as recover:
+            os.makedirs(os.path.join(d, "out"))
+            with open(os.path.join(d, "out", "lock"), "w", encoding="ascii") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                self.assertEqual(ur.main(["--dir", d]), 0)
+        recover.assert_not_called()
 
 
 class Network(unittest.TestCase):
