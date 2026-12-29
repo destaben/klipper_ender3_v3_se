@@ -125,8 +125,11 @@ class State:
             self.data = {}
 
     def save(self):
-        with open(self.path, "w", encoding="utf-8") as f:
+        with open(self.path + ".tmp", "w", encoding="utf-8") as f:
             json.dump(self.data, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(self.path + ".tmp", self.path)  # a power cut must not lose "stopped"
 
     def note(self, m, text):
         """Log a reason for doing nothing once, not every minute."""

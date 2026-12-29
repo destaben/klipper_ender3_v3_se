@@ -108,7 +108,7 @@ The bootloader is never written, so an SD card can always bring the board back.
 ### Doing it automatically
 
 `firmware/usb_recover.py` does the root port switch when a board is missing and the kernel
-gave up on it. Install it in the crontab of a user in the `docker` and `adm` groups on the Pi:
+gave up on it. It restarts containers by itself, so install it only with the owner's approval, in the crontab of a user in the `docker` and `adm` groups on the Pi:
 
 ```
 * * * * * python3 $HOME/klipper_ender3_v3_se/firmware/usb_recover.py >> $HOME/fw-update/usb_recover.log 2>&1
@@ -127,7 +127,7 @@ It does nothing while any of these is true:
 - `klipper` is stopped, or the default route goes through USB (Ethernet on a Pi 3B+);
 - `flash_mcus.py` is running (they share `out/lock`; it exits without a message).
 
-With Klippy down (`error`, `shutdown`) there is no print state to read, and it does act: that is
+With Klippy down (`startup`, `error`, `shutdown` or `disconnected`) there is no print state to read, and it does act: that is
 how an MMU missing at start looks. `--force` skips the detection, not these checks or the limit.
 If a run dies half way, the next one switches the port on and starts the containers.
 
