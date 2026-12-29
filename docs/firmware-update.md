@@ -105,6 +105,22 @@ The bootloader is never written, so an SD card can always bring the board back.
 - **"a partial .bin may be on the card":** do **not** switch the printer off or on with the card
   in. Take the card out first; the firmware in the board is intact.
 
+### Doing it automatically
+
+`firmware/usb_recover.py` does the root port switch when a board is missing and the kernel
+gave up on it. Install it in the crontab of a user in the `docker` and `adm` groups on the Pi:
+
+```
+* * * * * python3 $HOME/klipper_ender3_v3_se/firmware/usb_recover.py >> $HOME/fw-update/usb_recover.log 2>&1
+```
+
+It needs `~/fw-update/fw-bundle` (see "Run it"). It acts only with no job queued, no heater
+target and no print running or paused. With the printer on it also waits until no finished
+print is pending its automatic power-off. It never switches the printer. It tries once per
+failure and at most 3 times an hour, restarts Klipper, and does nothing if Klipper is stopped
+or the default route goes through USB (Ethernet on a Pi 3B+). `--force` runs the switch by
+hand with the same safety checks.
+
 ### The Pi hangs or reboots
 
 The watchdog restarts it within about 15 s. The run does not continue, and Docker does not start

@@ -107,6 +107,10 @@ The file has no `START_PRINT`, so it exercises the power-on chain only, not heat
 
 Both physical MCUs can be flashed from the Pi, unattended: follow `docs/firmware-update.md`. It needs the owner's approval. Before the first power-on, have the owner confirm that the SD card in the main board has no `.bin`: the bootloader flashes any it has not seen, at **every** power-on, including one done only to read the card. The Pi cannot power-cycle the MMU, so if it hangs, someone has to press its RESET.
 
+## A board missing from USB
+
+`firmware/usb_recover.py` runs from cron on the Pi and restarts Klipper after switching the USB root port off and on, only while idle. Check `~/fw-update/usb_recover.log` before diagnosing an unexpected Klipper restart. See "Doing it automatically" in `docs/firmware-update.md`.
+
 ## Logs and diagnosis
 
 ```bash
