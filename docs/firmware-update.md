@@ -71,7 +71,7 @@ CH340 got the same error on another port, so the fault is on the Pi's side of th
 | Switched off for 30 s | MMU | Main board |
 |---|---|---|
 | Its own port | not recovered | - |
-| Hub `1-1`, all ports | recovered, 4 of 4 | not recovered |
+| Hub `1-1`, all ports | recovered, 3 of 3 | not recovered, 1 of 1 |
 | Root port (`uhubctl -l 1 -p 1`) | not tried on this fault | recovered, 1 of 1 |
 
 The run uses the root port, which resets everything below it.
