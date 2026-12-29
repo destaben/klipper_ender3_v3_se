@@ -112,9 +112,11 @@ needs the user. Not yet tested on the printer.
    config back, with no firmware involved.
 4. **Phase 2 – flash the MCUs (recommended, optional).** Only after Phase 1 is
    verified. Build both with the same fork commit:
-   - Main board: `sudo bash build_firmware.sh` (or build in Docker without
-     touching the host), then flash via SD card as before.
-   - Pico MMU (STM32G0B1): see the EBB42 DFU steps in `nebula_setup_guide.md`.
+   - Both boards, from the Pi and with nobody at the printer:
+     `docs/firmware-update.md`.
+   - By hand: `sudo bash build_firmware.sh` and an SD card with no other `.bin`
+     for the main board; the EBB42 DFU steps in `nebula_setup_guide.md` for the
+     Pico MMU (STM32G0B1).
    Keep the previous `.bin` for each MCU so the firmware can be rolled back.
 5. `docker compose up -d klipper`, then check `klippy.log` for `Klippy state:
    Ready` and any deprecation warnings.
