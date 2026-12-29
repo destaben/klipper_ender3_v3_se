@@ -74,9 +74,6 @@ class Decisions(unittest.TestCase):
                 with open(os.path.join(root, "1-1", name), "w", encoding="ascii") as f:
                     f.write(value + "\n")
             self.assertEqual(fm.usb_ids(root), {"1d50:614e": [7]})
-            self.assertEqual(fm.usb_port(root), "1-1")
-            os.remove(os.path.join(root, "1-1", "idProduct"))
-            self.assertIsNone(fm.usb_port(root))
 
 
 class FakeFlash:

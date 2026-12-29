@@ -102,19 +102,6 @@ def usb_ids(root="/sys/bus/usb/devices"):
     return found
 
 
-def usb_port(root="/sys/bus/usb/devices"):
-    """USB port path of the MMU, in Klipper or DFU mode ("1-1.1.2"), or None."""
-    for path in glob.glob(os.path.join(root, "*", "idVendor")):
-        base = os.path.dirname(path)
-        try:
-            with open(path, encoding="ascii") as v, open(os.path.join(base, "idProduct"), encoding="ascii") as d:
-                if f"{v.read().strip()}:{d.read().strip()}" in (MMU_USB, DFU_USB):
-                    return os.path.basename(base)
-        except OSError:
-            continue
-    return None
-
-
 # --- The machine -------------------------------------------------------------
 
 class Machine:
@@ -124,7 +111,6 @@ class Machine:
         os.makedirs(self.out, exist_ok=True)
         self.klipper_stopped = False
         self.keep_power = False
-        self.port = usb_port()
 
     def say(self, text):
         line = f"{time.strftime('%F %T')} {text}"
@@ -213,22 +199,20 @@ class Machine:
         return False
 
     def reconnect_usb(self):
-        """Disconnect the MMU's USB port at the hub for 5 s and connect it again.
+        """Switch the Pi's whole USB hub off for 30 s and on again (printer off first).
 
-        It makes the Pi enumerate the MMU afresh. It does NOT power-cycle it: the MMU
-        kept its uptime through every port, hub and root port switched off (2026-12-29).
+        After an "error -71" the MMU keeps running but cannot be enumerated. Switching
+        off only its port did not clear that; the whole hub did (2026-12-29). It does NOT
+        power-cycle the MMU, which keeps its uptime.
         """
-        self.port = usb_port() or self.port
-        if not self.port:
-            self.say("the MMU has not been seen on any USB port: nothing to reconnect")
-            return
-        hub, port = self.port.rsplit(".", 1)
-        command = ("/fw/fw-bundle/tools/uhubctl", "-l", hub, "-p", port, "-a")
+        self.power("off")
+        time.sleep(3)
+        command = ("/fw/fw-bundle/tools/uhubctl", "-l", "1-1", "-p", "1,2,3,4", "-a")
         self.tool(*command, "off", check=False)
-        time.sleep(5)
-        gone = usb_port() is None
+        time.sleep(30)
+        gone = not {MMU_USB, DFU_USB} & set(usb_ids())
         self.tool(*command, "on", check=False)
-        self.say(f"USB port {self.port} switched off for 5 s; MMU left the bus: {gone}")
+        self.say(f"USB hub switched off for 30 s; MMU left the bus: {gone}")
 
     def start_firmware(self):
         """Leave DFU and jump to the firmware. dfu-util reports an error when the device goes away."""
