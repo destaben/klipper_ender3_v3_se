@@ -153,6 +153,22 @@ class MmuRestore(unittest.TestCase):
             self.assertIn("backup restored", error)
 
 
+class Interruption(unittest.TestCase):
+    def test_interrupted_tool_container_is_removed(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(fm.subprocess, "run") as run:
+            run.side_effect = [fm.Stop("signal 15"), None]
+            with self.assertRaises(fm.Stop):
+                fm.Machine(d, "image").tool("dfu-util")
+        started, removed = (call.args[0] for call in run.call_args_list)
+        self.assertEqual(started[started.index("--name") + 1], fm.TOOL)
+        self.assertEqual(removed, ("docker", "rm", "-f", fm.TOOL))
+
+    def test_power_on_phases_need_a_checked_card(self):
+        for phase in fm.POWER_ON_PHASES:
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                fm.main([phase, "--image", "x"])
+
+
 class Containers(unittest.TestCase):
     def test_partial_stop_is_still_undone(self):
         with tempfile.TemporaryDirectory() as d:

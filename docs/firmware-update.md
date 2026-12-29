@@ -8,7 +8,8 @@ it cuts the power of the Pi's four USB sockets.
 
 ## Before a run
 
-- Printer idle, job queue empty, MMU plugged in.
+- Printer idle, job queue empty, MMU plugged in, and the `mmu-fallback` profile enabled (`docs/virtual-mmu.md`).
+- No pending `shutdown_after_save` flag: it would switch the printer off in the middle of a run.
 - A FAT32 SD card in the **main board** slot, **without any `.bin` in its root**.
 
 > **The bootloader flashes any `.bin` whose name differs from the last one, at every
@@ -31,14 +32,14 @@ On the Pi, detached, so that losing the connection does not interrupt a write:
 cd ~/fw-update
 IMAGE=$(docker inspect klipper --format '{{.Config.Image}}')
 setsid nohup python3 firmware/flash_mcus.py preflight mmu stability mainboard final \
-  --image "$IMAGE" > out.log 2>&1 < /dev/null &
+  --card-checked --image "$IMAGE" > out.log 2>&1 < /dev/null &
 tail -f out/run.log
 ```
 
 | Phase | What it does | Passes when |
 |---|---|---|
 | `preflight` | Checks the bundle, saves the MMU memory file, stops Klipper, cuts USB power | The MMU leaves the bus and comes back |
-| `mmu` | DFU over USB, two reads of the old firmware, write, verify | The MMU reports the new version |
+| `mmu` | DFU over USB, two reads of the old firmware, write, verify | The MMU reports the new version. If not, the run writes the backup back once and stops |
 | `stability` | 20 printer power-ons, counting USB errors | The MMU works, and comes back after any loss. The count is a result to read, not a gate |
 | `mainboard` | Saves and removes the card's `.bin` files, uploads, power cycle, 60 s wait | The board reports the new version |
 | `final` | 5 more power-ons, versions, temperatures, warnings | Both versions match the bundle and all 5 are good |
@@ -58,15 +59,15 @@ Fix the cause and run the failed phase again.
 
 ### The MMU is not on the bus
 
-1. From the Pi: `uhubctl -l 1-1 -p 2 -a off`, wait 10 s, `-a on` (printer off; the tool is
-   in the bundle). Then `lsusb`.
+1. From the Pi, with the printer off, run `firmware/flash_mcus.py preflight --image "$IMAGE"`: it cuts
+   USB power for 10 s. Port 2 of hub `1-1` switches all four sockets of a Pi 3B+. Then `lsusb`.
 2. `1d50:614e` is Klipper: fine. `0483:df11` is DFU: run the `mmu` phase again. An
    interrupted write ends here, because page 0 is written last.
 3. Neither: at the printer, hold **BOOT**, tap **RESET**, release **BOOT**. It must show as
    `0483:df11`. Then run the `mmu` phase again.
 
-To put the old firmware back, with the MMU in DFU:
-`dfu-util -d ,0483:df11 -a 0 -s 0x08000000:leave -D out/mmu-backup.bin`
+To put the old firmware back: `firmware/flash_mcus.py restore-mmu --image "$IMAGE"`. It writes
+`out/mmu-backup.bin`, which later runs never overwrite, with page 0 last.
 
 Meanwhile the printer still prints in one colour with the virtual MMU
 (`docs/virtual-mmu.md`), if the filament path does not need the MMU motor.

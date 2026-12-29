@@ -3,6 +3,7 @@
 
 Usage: flash_mcus.py <phase>... [--dir DIR] [--image IMAGE] [--cycles N]
 Phases, in order: preflight mmu stability mainboard final
+On its own: restore-mmu writes the MMU backup back.
 
 Runs on the Pi's host as a user in the docker, dialout and adm groups; standard
 library only. It never heats, homes or moves. Every phase is a gate: a failure
@@ -28,7 +29,9 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check_dict  # noqa: E402
 
-PHASES = ("preflight", "mmu", "stability", "mainboard", "final")
+PHASES = ("preflight", "mmu", "stability", "mainboard", "final", "restore-mmu")
+POWER_ON_PHASES = {"stability", "mainboard", "final"}
+TOOL = f"fw-tool-{os.getpid()}"
 MOONRAKER = "http://127.0.0.1"
 CONTAINERS = ("mmu-fallback", "klipper")
 IDLE = ("standby", "complete", "cancelled")
@@ -127,12 +130,18 @@ class Machine:
     def tool(self, *cmd, timeout=180, check=True):
         """Run a command as root in a one-shot container with raw USB access."""
         fatfs = "/home/klipper/klipper/scripts/spi_flash/fatfs.so"
-        return self.run(
-            "docker", "run", "--rm", "--pull", "never", "--privileged", "--user", "root", "--network", "none",
+        command = (
+            "docker", "run", "--rm", "--name", TOOL, "--pull", "never", "--privileged", "--user", "root", "--network", "none",
             "-v", "/dev:/dev", "-v", f"{self.dir}:/fw", "-v", f"{self.bundle('tools/fatfs.so')}:{fatfs}:ro",
             "-e", "LD_LIBRARY_PATH=/fw/fw-bundle/tools", self.image,
-            # ends the container itself: killing the docker client would leave it holding the port
-            "timeout", "-k", "5", str(timeout), *cmd, timeout=timeout + 30, check=check)
+            "timeout", "-k", "5", str(timeout), *cmd)
+        try:
+            return self.run(*command, timeout=timeout + 30, check=check)
+        except BaseException:
+            # Killing the docker client leaves the container writing: end it before
+            # anything else touches the power, the card or the serial port.
+            subprocess.run(("docker", "rm", "-f", TOOL), capture_output=True, timeout=60, check=False)
+            raise
 
     def sd(self, *args, timeout=240):
         python = "/home/klipper/klippy-env/bin/python"
@@ -319,15 +328,28 @@ def mmu(m):
         m.say(f"MMU runs {want}")
         return
     m.say("the MMU does not run the new firmware: restoring the backup, once")
+    raise Stop(f"new MMU firmware rejected; backup restored, on the bus: {write_backup(m)}")
+
+
+def write_backup(m):
+    """Put the original MMU firmware back. True if the MMU is on the bus afterwards."""
     if not m.wait_usb(DFU_USB, 5):
         for port in glob.glob(MMU_GLOB):
             enter_dfu(port)
         if not m.wait_usb(DFU_USB, 10):
             raise Stop("the MMU is not in DFU: recover it with its BOOT button")
-    with open(backup, "rb") as f:
+    with open(os.path.join(m.out, "mmu-backup.bin"), "rb") as f:
         flash_mmu(m, f.read())
     m.cut_usb()
-    raise Stop(f"new MMU firmware rejected; backup restored, on the bus: {m.wait_usb(MMU_USB, 20)}")
+    return m.wait_usb(MMU_USB, 20)
+
+
+def restore_mmu(m):
+    m.containers("stop")
+    m.power("off")
+    if not write_backup(m):
+        raise Stop("backup written and verified, but the MMU is not on the bus")
+    m.say("MMU backup restored")
 
 
 def klippy_ready(m, started, seconds=180):
@@ -355,8 +377,8 @@ def power_cycles(m, count):
         started = time.time()
         m.power("on")
         ready = klippy_ready(m, started)
-        errors = [x for x in m.run("journalctl", "-k", "--no-pager", "-o", "cat", "--since", f"@{int(started)}",
-                                   check=False).splitlines() if USB_ERRORS.search(x)]
+        errors = [x for x in m.run("journalctl", "-k", "--no-pager", "-o", "cat", "--since", f"@{int(started)}"
+                                   ).splitlines() if USB_ERRORS.search(x)]
         chip = versions(m)["mmu_chip"] if ready else None
         good = ready and chip == "stm32g0b1xx" and not errors
         results.append(good)
@@ -452,6 +474,8 @@ def final(m):
 
 
 def on_signal(number, _frame):
+    for each in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(each, signal.SIG_IGN)  # a second one must not cut the cleanup
     raise Stop(f"signal {number}")
 
 
@@ -461,7 +485,12 @@ def main(argv=None):
     parser.add_argument("--dir", default=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     parser.add_argument("--image", required=True, help="klipper image already on the Pi")
     parser.add_argument("--cycles", type=int, default=20)
+    parser.add_argument("--card-checked", action="store_true",
+                        help="you checked that the SD card has no .bin the board has not already flashed")
     args = parser.parse_args(argv)
+    if POWER_ON_PHASES & set(args.phases) and not args.card_checked:
+        parser.error("the bootloader flashes any new .bin on the card at every power-on: "
+                     "check the card, then add --card-checked")
     m = Machine(os.path.abspath(args.dir), args.image)
     m.cycles = args.cycles
     lock = open(os.path.join(m.out, "lock"), "w", encoding="ascii")
@@ -477,7 +506,7 @@ def main(argv=None):
     try:
         for phase in args.phases:
             m.say(f"=== {phase}")
-            globals()[phase](m)
+            globals()[phase.replace("-", "_")](m)
             with open(state, "w", encoding="utf-8") as f:
                 json.dump({"last_ok": phase, "time": time.time()}, f)
     except Exception as e:  # whatever failed, leave the printer off and the stack up
@@ -491,7 +520,11 @@ def main(argv=None):
         code = 1
     if m.klipper_stopped:
         time.sleep(5)
-        m.containers("start")
+        try:
+            m.containers("start")
+        except Exception as e:
+            m.say(f"could not start the containers: {e}")
+            code = 1
     m.say("printer off, containers started" if not code else "ended with errors")
     return code
 

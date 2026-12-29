@@ -38,7 +38,7 @@ To install Klipper and the environment on your printer using this repository, fo
     ```
    This generates a `klipper_<timestamp>.bin` file in the folder indicated at the end of the script.
 
-4. Copy that `.bin` file to an SD card and flash the printer (with the printer off, insert the SD and turn it on). The firmware filename must end in `.bin` and must not match the last filename that was flashed.
+4. Copy that `.bin` file to an SD card and flash the printer (with the printer off, insert the SD and turn it on). The firmware filename must end in `.bin` and must not match the last filename that was flashed. Delete every other `.bin` from the card first: the printer flashes any it has not seen. See [`docs/firmware-update.md`](docs/firmware-update.md).
 
 5. Access the web interface at `http://<MINI_PC_IP>` to control the printer.
 
