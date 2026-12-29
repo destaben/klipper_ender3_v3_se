@@ -62,8 +62,8 @@ def refuse_reason(print_state, queued, targets):
 def write_plan(image):
     """(address, data) writes that leave page 0 blank until the rest is verified.
 
-    An STM32G0 with a blank first word starts in DFU at power-up, so a cut in the
-    middle can be repeated over USB instead of needing the BOOT button.
+    An interrupted write stays in DFU while the MMU has power. If it loses it, an
+    STM32G0 with a blank first word starts in DFU again, so no half-written firmware runs.
     """
     if not PAGE < len(image) <= FLASH_SIZE:
         raise Stop(f"image of {len(image)} bytes does not fit the MMU flash")
@@ -102,6 +102,19 @@ def usb_ids(root="/sys/bus/usb/devices"):
     return found
 
 
+def usb_port(root="/sys/bus/usb/devices"):
+    """USB port path of the MMU, in Klipper or DFU mode ("1-1.1.2"), or None."""
+    for path in glob.glob(os.path.join(root, "*", "idVendor")):
+        base = os.path.dirname(path)
+        try:
+            with open(path, encoding="ascii") as v, open(os.path.join(base, "idProduct"), encoding="ascii") as d:
+                if f"{v.read().strip()}:{d.read().strip()}" in (MMU_USB, DFU_USB):
+                    return os.path.basename(base)
+        except OSError:
+            continue
+    return None
+
+
 # --- The machine -------------------------------------------------------------
 
 class Machine:
@@ -111,6 +124,7 @@ class Machine:
         os.makedirs(self.out, exist_ok=True)
         self.klipper_stopped = False
         self.keep_power = False
+        self.port = usb_port()
 
     def say(self, text):
         line = f"{time.strftime('%F %T')} {text}"
@@ -198,17 +212,36 @@ class Machine:
             time.sleep(0.2)
         return False
 
-    def cut_usb(self):
-        """Cut and restore the power of the Pi's four USB sockets (printer off first)."""
-        self.power("off")
-        time.sleep(3)
-        hub = ("/fw/fw-bundle/tools/uhubctl", "-l", "1-1", "-p", "2", "-a")
-        self.tool(*hub, "off", check=False)
-        time.sleep(10)
-        gone = not {MMU_USB, DFU_USB} & set(usb_ids())
-        self.tool(*hub, "on", check=False)
-        self.say(f"USB power cut for 10 s; MMU left the bus: {gone}")
-        return gone
+    def reconnect_usb(self):
+        """Disconnect the MMU's USB port at the hub for 5 s and connect it again.
+
+        It makes the Pi enumerate the MMU afresh. It does NOT power-cycle it: the MMU
+        kept its uptime through every port, hub and root port switched off (2026-12-29).
+        """
+        self.port = usb_port() or self.port
+        if not self.port:
+            self.say("the MMU has not been seen on any USB port: nothing to reconnect")
+            return
+        hub, port = self.port.rsplit(".", 1)
+        command = ("/fw/fw-bundle/tools/uhubctl", "-l", hub, "-p", port, "-a")
+        self.tool(*command, "off", check=False)
+        time.sleep(5)
+        gone = usb_port() is None
+        self.tool(*command, "on", check=False)
+        self.say(f"USB port {self.port} switched off for 5 s; MMU left the bus: {gone}")
+
+    def start_firmware(self):
+        """Leave DFU and jump to the firmware. dfu-util reports an error when the device goes away."""
+        path = os.path.join(self.out, "leave.bin")
+        if os.path.exists(path):
+            os.remove(path)
+        output = self.tool("/fw/fw-bundle/tools/dfu-util", "-d", "," + DFU_USB, "-a", "0",
+                           "-s", f"{FLASH_BASE:#x}:4:leave", "-U", "/fw/out/leave.bin", check=False)
+        if self.wait_usb(MMU_USB, 15):
+            return True
+        self.say("the MMU did not start after leaving DFU: " + output[-300:])
+        self.reconnect_usb()
+        return self.wait_usb(MMU_USB, 15)
 
     def dfu(self, *args):
         return self.tool("/fw/fw-bundle/tools/dfu-util", "-d", "," + DFU_USB, "-a", "0", *args)
@@ -280,11 +313,10 @@ def preflight(m):
     with open(os.path.join(m.out, "sp_mmu_data.cfg"), "w", encoding="utf-8") as f:
         f.write(saved)
     m.containers("stop")
-    if not m.cut_usb():
-        raise Stop("cutting USB power does not reset the MMU: no remote way to recover it")
+    m.reconnect_usb()
     if not m.wait_usb(MMU_USB, 20):
-        raise Stop("the MMU did not come back after the USB power cut")
-    m.say("preflight OK: the MMU can be power-cycled from the Pi")
+        raise Stop("the MMU did not come back after a USB reconnection")
+    m.say("preflight OK. The Pi cannot power-cycle the MMU: if it hangs, someone must press its RESET")
 
 
 def mmu_version(m):
@@ -308,7 +340,7 @@ def mmu(m):
             if ports and m.wait_usb(DFU_USB, 10):
                 break
             m.say(f"DFU attempt {attempt} failed; nothing has been erased")
-            m.cut_usb()
+            m.reconnect_usb()
             m.wait_usb(MMU_USB, 20)
         else:
             raise Stop("the MMU did not enter DFU; its firmware is unchanged")
@@ -323,8 +355,7 @@ def mmu(m):
     with open(m.bundle("mmu", "klipper.bin"), "rb") as f:
         flash_mmu(m, f.read())
     m.say("MMU written and verified")
-    m.cut_usb()
-    if m.wait_usb(MMU_USB, 20) and mmu_version(m) == want:
+    if m.start_firmware() and mmu_version(m) == want:
         m.say(f"MMU runs {want}")
         return
     m.say("the MMU does not run the new firmware: restoring the backup, once")
@@ -340,8 +371,7 @@ def write_backup(m):
             raise Stop("the MMU is not in DFU: recover it with its BOOT button")
     with open(os.path.join(m.out, "mmu-backup.bin"), "rb") as f:
         flash_mmu(m, f.read())
-    m.cut_usb()
-    return m.wait_usb(MMU_USB, 20)
+    return m.start_firmware()
 
 
 def restore_mmu(m):
@@ -388,9 +418,9 @@ def power_cycles(m, count):
         m.power("off")
         time.sleep(15)
         if not good:
-            m.cut_usb()
+            m.reconnect_usb()
             if not m.wait_usb(MMU_USB, 20):
-                raise Stop("the MMU is off the bus and a USB power cut does not bring it back")
+                raise Stop("the MMU is off the bus and a USB reconnection does not bring it back")
             time.sleep(75)  # the fallback watcher waits up to 60 s between restarts
     m.say(f"series: {sum(results)}/{count} good")
     return results

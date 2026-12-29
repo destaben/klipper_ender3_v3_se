@@ -74,6 +74,9 @@ class Decisions(unittest.TestCase):
                 with open(os.path.join(root, "1-1", name), "w", encoding="ascii") as f:
                     f.write(value + "\n")
             self.assertEqual(fm.usb_ids(root), {"1d50:614e": [7]})
+            self.assertEqual(fm.usb_port(root), "1-1")
+            os.remove(os.path.join(root, "1-1", "idProduct"))
+            self.assertIsNone(fm.usb_port(root))
 
 
 class FakeFlash:
@@ -123,7 +126,7 @@ class MmuFlash(unittest.TestCase):
 
 
 class MmuRestore(unittest.TestCase):
-    def run_mmu(self, version):
+    def run_mmu(self, version, starts=True):
         """The mmu phase with a backup already taken and a board that reports `version`."""
         with tempfile.TemporaryDirectory() as d, mock.patch.object(fm.glob, "glob", return_value=["/dev/mmu"]), \
                 mock.patch.object(fm, "usb_ids", return_value={fm.DFU_USB: [1]}), \
@@ -134,7 +137,7 @@ class MmuRestore(unittest.TestCase):
                     f.write(data)
             m = FakeMachine(d, {"version": [version]})
             m.bundle = lambda *parts: os.path.join(d, parts[-1])
-            m.cut_usb = lambda: True
+            m.start_firmware = lambda: starts
             m.wait_usb = lambda *_args: True
             try:
                 fm.mmu(m)
@@ -151,6 +154,11 @@ class MmuRestore(unittest.TestCase):
             error, flashed = self.run_mmu(answer)
             self.assertEqual(flashed, [b"NEW", b"OLD"])
             self.assertIn("backup restored", error)
+
+    def test_firmware_that_does_not_start_restores_the_backup(self):
+        error, flashed = self.run_mmu({"version": "new"}, starts=False)
+        self.assertEqual(flashed, [b"NEW", b"OLD"])
+        self.assertIn("on the bus: False", error)
 
 
 class Interruption(unittest.TestCase):

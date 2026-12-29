@@ -4,7 +4,11 @@ Flashes the main board (STM32F103, serial) and the Pico MMU (EBB42, STM32G0B1, U
 the Klipper commit the host image uses, with nobody at the printer. Background: #140.
 
 Nothing here heats, homes or moves an axis. It does switch the printer on and off, and
-it cuts the power of the Pi's four USB sockets.
+it disconnects the MMU's USB port for a few seconds.
+
+> **The Pi cannot power-cycle the MMU.** On 2026-12-29 it kept its uptime (48 h) with its USB
+> port, the whole hub and the root port switched off, and with the printer off. Switching a port off
+> only makes the Pi enumerate it again. If the MMU hangs, someone has to press its RESET.
 
 ## Before a run
 
@@ -38,7 +42,7 @@ tail -f out/run.log
 
 | Phase | What it does | Passes when |
 |---|---|---|
-| `preflight` | Checks the bundle, saves the MMU memory file, stops Klipper, cuts USB power | The MMU leaves the bus and comes back |
+| `preflight` | Checks the bundle, saves the MMU memory file, stops Klipper, disconnects and reconnects the MMU | The MMU leaves the bus and comes back |
 | `mmu` | DFU over USB, two reads of the old firmware, write, verify | The MMU reports the new version. If not, the run writes the backup back once and stops |
 | `stability` | 20 printer power-ons, counting USB errors | The MMU works, and comes back after any loss. The count is a result to read, not a gate |
 | `mainboard` | Saves and removes the card's `.bin` files, uploads, power cycle, 60 s wait | The board reports the new version |
@@ -59,8 +63,8 @@ Fix the cause and run the failed phase again.
 
 ### The MMU is not on the bus
 
-1. From the Pi, with the printer off, run `firmware/flash_mcus.py preflight --image "$IMAGE"`: it cuts
-   USB power for 10 s. Port 2 of hub `1-1` switches all four sockets of a Pi 3B+. Then `lsusb`.
+1. From the Pi, with the printer off, run `firmware/flash_mcus.py preflight --image "$IMAGE"`: it
+   reconnects the port. Then `lsusb`.
 2. `1d50:614e` is Klipper: fine. `0483:df11` is DFU: run the `mmu` phase again. An
    interrupted write ends here, because page 0 is written last.
 3. Neither: at the printer, hold **BOOT**, tap **RESET**, release **BOOT**. It must show as
