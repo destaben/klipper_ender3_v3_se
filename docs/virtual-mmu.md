@@ -265,9 +265,10 @@ required), or remove `COMPOSE_PROFILES=mmu-fallback` and reset `MMU_LINK_DIR`
   include until it provides them or edits those two lines back.
 - The virtual MCU does not simulate heaters or motion of the MMU. It only makes
   Klipper start.
-- The Klipper commit used to build the virtual MCU is pinned in four places:
-  `Dockerfile-klipper`, `sim/Dockerfile-sim`, `Dockerfile-mmu-fallback` and
-  `build_firmware.sh`. Keep them in sync.
+- The Klipper commit used to build the virtual MCU is pinned in five places:
+  `Dockerfile-klipper`, `sim/Dockerfile-sim`, `Dockerfile-mmu-fallback`,
+  `Dockerfile-firmware` and `build_firmware.sh`. Keep them in sync;
+  `firmware/test_firmware.py` checks it.
 - Both services, `mmu-fallback` and `mmu-virtual`, are pinned to the same
   `sha-` tag as `klipper` and `moonraker`, so the two sidecars always run the
   same image and `docker compose pull` does not change them on its own. This

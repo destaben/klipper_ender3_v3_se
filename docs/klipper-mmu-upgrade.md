@@ -10,8 +10,8 @@ deliberately left unfixed** (Z-offset via `PRTOUCH_PROBE_ZOFFSET`).
 | Klipper fork (`0xD34D/klipper_ender3_v3_se`) | `38604d84` (2025-07-18, upstream base 2025-07-11) | `7e61c1cc` (2026-08-17, upstream base 2026-08-13) |
 | LH Stinger `sp_mmu_code.cfg` | template 0.91 (April 2025 code) | template 0.94 (LH Stinger `main`, April 2026) |
 
-The commit is pinned in four places that must always match:
-`Dockerfile-klipper`, `Dockerfile-mmu-fallback`, `sim/Dockerfile-sim`, `build_firmware.sh`.
+The commit is pinned in five places that must always match:
+`Dockerfile-klipper`, `Dockerfile-mmu-fallback`, `sim/Dockerfile-sim`, `build_firmware.sh`, `Dockerfile-firmware`.
 
 ## What changed and why it matters
 
@@ -112,9 +112,11 @@ needs the user. Not yet tested on the printer.
    config back, with no firmware involved.
 4. **Phase 2 – flash the MCUs (recommended, optional).** Only after Phase 1 is
    verified. Build both with the same fork commit:
-   - Main board: `sudo bash build_firmware.sh` (or build in Docker without
-     touching the host), then flash via SD card as before.
-   - Pico MMU (STM32G0B1): see the EBB42 DFU steps in `nebula_setup_guide.md`.
+   - Both boards, from the Pi and with nobody at the printer:
+     `docs/firmware-update.md`.
+   - By hand: `sudo bash build_firmware.sh` and an SD card with no other `.bin`
+     for the main board; the EBB42 DFU steps in `nebula_setup_guide.md` for the
+     Pico MMU (STM32G0B1).
    Keep the previous `.bin` for each MCU so the firmware can be rolled back.
 5. `docker compose up -d klipper`, then check `klippy.log` for `Klippy state:
    Ready` and any deprecation warnings.
@@ -182,7 +184,7 @@ A full T0 -> T1 tool change with the new values is not yet tested.
 
 - Retag or keep the previous Docker image (see step 1 of the upgrade) and set
   the compose `image:` line for `klipper` back to it.
-- Set the four pins back to `38604d84318dd4af1ab2d0adc26b9bb303bf382c`.
+- Set the five pins back to `38604d84318dd4af1ab2d0adc26b9bb303bf382c`.
 - Only if you flashed in Phase 2: flash the previous firmware `.bin` back on
   the MCU(s) you updated. If you stayed in Phase 1, no firmware step is needed.
 - Restore `config/macros/sp_mmu.cfg` and `config/macros/sp_mmu/sp_mmu_code.cfg`

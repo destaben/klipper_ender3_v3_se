@@ -31,3 +31,4 @@ textfile/*
 !textfile/.gitkeep
 
 .DS_Store
+fw-bundle/

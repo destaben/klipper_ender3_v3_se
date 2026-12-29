@@ -32,6 +32,7 @@ docker run --rm -i hadolint/hadolint hadolint --failure-threshold error - < Dock
 docker run --rm -i hadolint/hadolint hadolint --failure-threshold error - < Dockerfile-moonraker
 docker run --rm -i hadolint/hadolint hadolint --failure-threshold error - < Dockerfile-klipper-connect
 docker run --rm -i hadolint/hadolint hadolint --failure-threshold error - < Dockerfile-mmu-fallback
+docker run --rm -i hadolint/hadolint hadolint --failure-threshold error - < Dockerfile-firmware
 docker run --rm -i hadolint/hadolint hadolint --failure-threshold error - < sim/Dockerfile-sim
 ```
 
@@ -94,6 +95,13 @@ python3 -m unittest discover -s print-rescue -v
 Runs `scripts/test_*.py` (`test_rpi_metrics.py` and `test_klipper_wait_mmu.py`; also run by `.github/workflows/rpi-metrics-test.yml`). Standard library only; set `RPI_PROMTOOL` to also run `promtool check metrics`:
 ```bash
 RPI_PROMTOOL="docker run --rm -i --entrypoint promtool prom/prometheus:v2.55.1" python3 -m unittest discover -s scripts -v
+```
+
+### Firmware tooling tests (if you touched `firmware/`, `config.ender3_v3_se`, `config.pico_mmu` or a Klipper pin)
+Runs `firmware/test_*.py`; `.github/workflows/firmware.yml` also builds both firmwares and checks their interface. Standard
+library only, no Docker needed:
+```bash
+python3 -m unittest discover -s firmware -v
 ```
 
 ### Klipper Connect patch tests (if you touched `patches/klipper-connect/` or `Dockerfile-klipper-connect`)

@@ -4,7 +4,7 @@ This repository contains everything needed to manage an Ender 3 V3 SE with Klipp
 
 Includes:
 
-- Scripts to build and flash Klipper firmware (`build_firmware.sh`)
+- Scripts to build the Klipper firmware (`build_firmware.sh`) and to flash both MCUs from the Pi (`docs/firmware-update.md`)
 - Automated setup script for Docker and dependencies (`setup_services.sh`)
 - Pre-made configuration for Ender 3 V3 SE
 - Docker Compose for Klipper, Moonraker, Mainsail, Traefik, and utilities
@@ -57,9 +57,11 @@ Includes:
    sudo bash build_firmware.sh
    ```
 
-   - The script uses the preconfigured `config.ender3_v3_se` file, which enables both USART1 and USART2 for maximum compatibility.
+   - The script uses the preconfigured `config.ender3_v3_se` file: STM32F103, serial on USART1 (PA10/PA9).
    - The generated binary will be in `klipper/out/klipper_<timestamp>.bin`. Copy this file to an SD card, insert it into the printer, and power it on to flash.
    - **Important:** The firmware filename must end in `.bin` and must not match the last filename that was flashed.
+   - **Delete every other `.bin` from the card first.** The printer flashes any it has not seen, at every power-on.
+   - To flash the main board and the Pico MMU from the Pi instead, see [`docs/firmware-update.md`](docs/firmware-update.md).
    - If the screen freezes, wait a few minutes and try again if needed.
 
 3. **Access the web interface:**
@@ -200,10 +202,13 @@ All services are defined in `docker-compose.yaml` and managed via Docker Compose
 ├── scripts/                   # rpi-metrics.sh (Pi health metrics for node-exporter), install-rpi-cron.sh, klipper-wait-mmu.sh (klipper start wait for the MMU links) and unit tests; see docs/rpi-metrics.md and docs/virtual-mmu.md
 ├── textfile/                  # node-exporter textfile collector output (git-ignored except .gitkeep)
 ├── serial-links/              # Stable serial path for the Pico MMU (default: symlink to the real device)
-├── docs/                      # Upgrade notes, Prusa Connect and virtual MMU setup, and VFA docs (klipper-mmu-upgrade.md, prusa-connect.md, virtual-mmu.md, vfa-diagnosis.md, vfa-log.md, print-rescue.md, print-rescue-incident-2026-11-07.md, print-rescue-p2-design.md, print-rescue-live-validation-2026-11-07.md, print-rescue-runbook.md, print-rescue-worker.md, print-rescue-handoff-2026-11-08.md, pause-resume.md)
+├── docs/                      # Upgrade notes, Prusa Connect and virtual MMU setup, and VFA docs (klipper-mmu-upgrade.md, firmware-update.md, prusa-connect.md, virtual-mmu.md, vfa-diagnosis.md, vfa-log.md, print-rescue.md, print-rescue-incident-2026-11-07.md, print-rescue-p2-design.md, print-rescue-live-validation-2026-11-07.md, print-rescue-runbook.md, print-rescue-worker.md, print-rescue-handoff-2026-11-08.md, pause-resume.md)
 ├── sim/                       # Virtual printer boot check (Dockerfile-sim, run.sh, check_ready.py, gen_sim_config.py, patches/), macro smoke checks (smoke.py) and macro rendering tests (test_tip_form.py)
 ├── docker-compose.yaml        # Docker Compose service definitions
-├── config.ender3_v3_se        # Pre-configured firmware build config
+├── config.ender3_v3_se        # Firmware build choices for the main board
+├── config.pico_mmu            # Firmware build choices for the Pico MMU
+├── Dockerfile-firmware        # Builds both firmwares and the flashing tools for the Pi
+├── firmware/                  # Interface check, SD card tool, unattended flashing run and unit tests; see docs/firmware-update.md
 ├── build_firmware.sh          # Script to build Klipper firmware
 ├── setup_services.sh          # Script to install Docker and start services
 ├── set_static_wifi.sh         # Script to set a static WiFi IP
@@ -217,7 +222,7 @@ All services are defined in `docker-compose.yaml` and managed via Docker Compose
 ## Notes
 
 - Requires Docker and Docker Compose (installed automatically by `setup_services.sh`).
-- The `config.ender3_v3_se` file is already prepared for the Ender 3 V3 SE and enables both serial ports (USART1 and USART2). You can edit it if your hardware only uses one of them.
+- The `config.ender3_v3_se` file is already prepared for the Ender 3 V3 SE and uses USART1 only. The build is refused if the result is not a serial firmware on PA10/PA9.
 - The `build_firmware.sh` script automates the firmware build and uses the included configuration.
 - Traefik acts as a reverse proxy, exposing the services via HTTP on port 80.
 - The Klipper container uses the [0xD34D/klipper_ender3_v3_se](https://github.com/0xD34D/klipper_ender3_v3_se) fork. This fork does not include the stock Ender 3 V3 SE display support that the previous `jpcurti/ender3-v3-se-klipper-with-display` fork provided (on-screen filament-lane macros, etc.).
@@ -258,7 +263,7 @@ The configuration references a lis2dw accelerometer. If you don't have one, make
 
 **Q: The screen froze after flashing. What do I do?**
 
-Wait a few minutes for the firmware to finish flashing. If the screen remains frozen, power-cycle the printer and try again. Make sure the firmware filename on the SD card is different from the last one that was flashed.
+Wait a few minutes for the firmware to finish flashing. If the screen remains frozen, power-cycle the printer and try again (not if a copy to the card was cut short: see "Main board" in [`docs/firmware-update.md`](docs/firmware-update.md)). Make sure the firmware filename on the SD card is different from the last one that was flashed, and that it is the only `.bin` on the card.
 
 **Q: How do I update the services?**
 

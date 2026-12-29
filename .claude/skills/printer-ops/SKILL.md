@@ -1,6 +1,6 @@
 ---
 name: printer-ops
-description: Use when asked to check, restart, diagnose, or send G-code to the live Ender 3 V3 SE running from this repo's Docker stack (Klipper + Moonraker behind Traefik). Covers reading state, FIRMWARE_RESTART, sending G-code, reading logs, and the safety rules for a real machine. Trigger on "restart klipper", "send G28", "why did it shut down", "check the printer", "home it", "FIRMWARE_RESTART".
+description: Use when asked to check, restart, diagnose, or send G-code to the live Ender 3 V3 SE running from this repo's Docker stack (Klipper + Moonraker behind Traefik). Covers reading state, FIRMWARE_RESTART, sending G-code, reading logs, and the safety rules for a real machine. Also covers updating the MCU firmware. Trigger on "flash the MCU", "update the MMU firmware", "restart klipper", "send G28", "why did it shut down", "check the printer", "home it", "FIRMWARE_RESTART".
 ---
 
 # Operating the live printer
@@ -102,6 +102,10 @@ curl -s -X DELETE http://localhost/server/files/gcodes/poweron_test.gcode       
 ```
 
 The file has no `START_PRINT`, so it exercises the power-on chain only, not heating, homing or the MMU.
+
+## Updating the MCU firmware
+
+Both physical MCUs can be flashed from the Pi, unattended: follow `docs/firmware-update.md`. It needs the owner's approval. Before the first power-on, have the owner confirm that the SD card in the main board has no `.bin`: the bootloader flashes any it has not seen, at **every** power-on, including one done only to read the card. The Pi cannot power-cycle the MMU, so if it hangs, someone has to press its RESET.
 
 ## Logs and diagnosis
 
