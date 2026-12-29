@@ -8,8 +8,8 @@ Usage (with Klipper's virtualenv, and nothing else holding the port):
   sd_tool.py version <device> <mcu>          firmware version the board runs now
 
 Uses the MCUConnection class of Klipper's own scripts/spi_flash. The last line on
-stdout is one JSON object. The board's bootloader reads the card over SDIO, so a
-power cycle is needed after "list" or "upload" before it can use the card again.
+stdout is one JSON object. "upload" verifies the copy by SHA-1. The board's
+bootloader reads the card at power-on, so switch the printer off and on to flash.
 "upload" deletes every .bin in the card's root (Klipper's uploader does that): run
 "list" with an <out-dir> first. The bootloader flashes any .bin whose name differs
 from the last one it flashed at EVERY power-on, so never leave a stray one there.
@@ -32,7 +32,7 @@ BAUD = 250000
 
 
 def session(device, task, mcu=None):
-    """Run task(conn) on a fresh connection; returns its result, or None if the MCU was reset."""
+    """Run task(conn) on a fresh connection and return its result."""
     config = dict(board_defs.lookup_board(BOARD), fast_spi=False)
     if mcu:
         config["mcu"] = mcu
@@ -80,7 +80,10 @@ def list_card(conn, out_dir=None):
         for entry in files:
             name = os.path.basename(entry["name"])
             if not entry["dir"] and name.lower().endswith(".bin"):
-                with conn.fatfs.open_file(name, "r") as src, open(os.path.join(out_dir, name), "wb") as dst:
+                saved = os.path.join(out_dir, name)
+                if os.path.exists(saved):  # keep the copy from an earlier run
+                    os.replace(saved, f"{saved}.{int(os.path.getmtime(saved))}")
+                with conn.fatfs.open_file(name, "r") as src, open(saved, "wb") as dst:
                     while chunk := src.read(4096):
                         dst.write(chunk)
                 if os.path.getsize(os.path.join(out_dir, name)) != entry["size"]:

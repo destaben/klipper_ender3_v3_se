@@ -38,7 +38,7 @@ cd ~/fw-update
 IMAGE=$(docker inspect klipper --format '{{.Config.Image}}')
 setsid nohup python3 firmware/flash_mcus.py preflight mmu stability mainboard final \
   --card-checked --image "$IMAGE" > out.log 2>&1 < /dev/null &
-tail -f out/run.log
+tail -F out.log
 ```
 
 | Phase | What it does | Passes when |

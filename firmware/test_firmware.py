@@ -103,7 +103,7 @@ class MmuFlash(unittest.TestCase):
         fm.flash_mmu(flash, IMAGE)
         self.assertEqual(bytes(flash.data[:len(IMAGE)]), IMAGE)
 
-    def test_a_cut_at_any_point_leaves_it_starting_in_dfu(self):
+    def test_a_cut_between_writes_leaves_it_starting_in_dfu(self):
         for done in (1, 2):
             flash = FakeFlash(fail_after=done)
             with self.assertRaises(fm.Stop):
@@ -126,7 +126,7 @@ class MmuRestore(unittest.TestCase):
     def run_mmu(self, version, starts=True):
         """The mmu phase with a backup already taken and a board that reports `version`."""
         with tempfile.TemporaryDirectory() as d, mock.patch.object(fm.glob, "glob", return_value=["/dev/mmu"]), \
-                mock.patch.object(fm, "usb_ids", return_value={fm.DFU_USB: [1]}), \
+                mock.patch.object(fm, "check_bundle"), mock.patch.object(fm, "usb_ids", return_value={fm.DFU_USB: [1]}), \
                 mock.patch.object(fm, "enter_dfu"), mock.patch.object(fm, "target", return_value="new"), \
                 mock.patch.object(fm, "flash_mmu") as flash:
             for name, data in (("klipper.bin", b"NEW"), ("mmu-backup.bin", b"OLD")):
@@ -226,7 +226,7 @@ class MainBoard(unittest.TestCase):
 
     def flash(self, **answers):
         answers.setdefault("list", [self.LIST])
-        with tempfile.TemporaryDirectory() as d, mock.patch.object(fm.time, "sleep"), \
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(fm, "check_bundle"), mock.patch.object(fm.time, "sleep"), \
                 mock.patch.object(fm.glob, "glob", return_value=["/dev/main"]), \
                 mock.patch.object(fm, "target", return_value="new"):
             m = FakeMachine(d, answers)
@@ -262,12 +262,14 @@ class MainBoard(unittest.TestCase):
 
     def test_ignored_file_is_retried_once(self):
         up = [{"files": ["n.bin"]}, {"files": ["n.bin"]}]
-        m = self.flash(upload=up, version=[{"version": "old"}, {"version": "old"}])
+        m = self.flash(upload=up, version=[{"version": "old"}, {"version": "old"}], clean=[{"files": []}])
+        self.assertEqual(m.steps[-1], "clean")
         self.assertEqual(m.steps.count("upload"), 2)
         self.assertIn("not updated", m.error)
 
     def test_silent_board_is_not_flashed_again(self):
-        m = self.flash(upload=[{"files": ["n.bin"]}], version=[subprocess.TimeoutExpired("x", 1)])
+        m = self.flash(upload=[{"files": ["n.bin"]}], version=[subprocess.TimeoutExpired("x", 1)], clean=[fm.Stop("dead")])
+        self.assertIn("not updated", m.error)
         self.assertEqual(m.steps.count("upload"), 1)
 
 

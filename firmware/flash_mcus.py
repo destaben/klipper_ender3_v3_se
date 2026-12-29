@@ -210,10 +210,12 @@ class Machine:
         self.power("off")
         time.sleep(3)
         command = ("/fw/fw-bundle/tools/uhubctl", "-l", "1", "-p", "1", "-a")
-        self.tool(*command, "off", check=False)
-        time.sleep(30)
-        gone = not {MMU_USB, DFU_USB} & set(usb_ids())
-        self.tool(*command, "on", check=False)
+        try:
+            self.tool(*command, "off", check=False)
+            time.sleep(30)
+            gone = not {MMU_USB, DFU_USB} & set(usb_ids())
+        finally:
+            self.tool(*command, "on", check=False)
         self.say(f"USB root port switched off for 30 s; MMU left the bus: {gone}")
 
     def start_firmware(self):
@@ -251,7 +253,10 @@ class Machine:
 
 def enter_dfu(device):
     """Klipper's USB firmware reboots into the ROM bootloader at 1200 baud with DTR low."""
-    fd = os.open(device, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        fd = os.open(device, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    except OSError:
+        return  # gone since it was listed: the caller sees that DFU did not appear
     try:
         fcntl.ioctl(fd, termios.TIOCMBIS, struct.pack("I", termios.TIOCM_DTR))
         attrs = termios.tcgetattr(fd)
@@ -316,6 +321,7 @@ def mmu_version(m):
 
 
 def mmu(m):
+    check_bundle(m)
     m.containers("stop")
     m.power("off")
     want = target(m, "mmu")
@@ -426,6 +432,7 @@ def stability(m):
 
 
 def mainboard(m):
+    check_bundle(m)
     m.containers("stop")
     want = target(m, "main")
     m.power("on")
@@ -467,6 +474,10 @@ def mainboard(m):
             m.say(f"card cleaned: {m.sd('clean', glob.glob(MAIN_GLOB)[0])['files']}")
             return
         if action == "stop":
+            try:  # a .bin left on the card would be flashed at some later power-on
+                m.say(f"card cleaned: {m.sd('clean', glob.glob(MAIN_GLOB)[0])['files']}")
+            except (Stop, IndexError, subprocess.TimeoutExpired) as e:
+                m.say(f"could not clean the card, take the .bin off it by hand: {e}")
             raise Stop("main board not updated: see 'Main board' under recovery in docs/firmware-update.md")
 
 
@@ -535,6 +546,8 @@ def main(argv=None):
     except Exception as e:
         m.say(f"could not switch the printer off: {e}")
         code = 1
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, signal.SIG_IGN)  # nothing may cut the container start
     if m.klipper_stopped:
         time.sleep(5)
         try:
